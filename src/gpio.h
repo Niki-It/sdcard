@@ -5,6 +5,7 @@
 #include "stm32f4xx_ll_gpio.h"
 
 #include "aic3104.h"
+#include "mux.h"
 #include "remote_controller/remote_controller.h"
 
 #define CODEC_I2C_PORT       GPIOB

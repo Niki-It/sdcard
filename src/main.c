@@ -290,6 +290,7 @@ int main(void)
     fs_unit(true);
     record_recover_files();
     tusb_init();
+    printf("Firmware started v1.0");
 
     if (app.record_storage_locked)
     {
@@ -317,6 +318,7 @@ int main(void)
         process_achtung_button();
         process_trk_button();
 
+        LedBlink_Update(uptime_ms);
         LedController_Update(uptime_ms);
 
         ButtonStatus button_status = LedController_GetButtons();
@@ -561,11 +563,13 @@ static void playback_end_mode(app_mode_t mode, uint8_t channels)
 
 static void start_alert(source_t source)
 {
+    LedBlink_Set(LED_ALL, true);
     playback_start_mode(ALERT, source, ALERT_CHANNELS, ALERT_FILENAME);
 }
 
 static void end_alert(void)
 {
+    LedBlink_Set(LED_ALL, false);
     playback_end_mode(ALERT, ALERT_CHANNELS);
 }
 

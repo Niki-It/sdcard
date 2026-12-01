@@ -19,6 +19,7 @@
 #include "tusb.h"
 #include "sdio/sdio.h"
 #include "remote_controller/remote_controller.h"
+#include "remote_controller/led_blink.h"
 #include "button_combo/button_combo.h"
 #include "storage/fs.h"
 #include "../lib/Helix/src/pub/mp3dec.h"

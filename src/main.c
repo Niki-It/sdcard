@@ -1528,8 +1528,7 @@ void flush_combo(FlushContext context)
         context_has(context, B_F2, LONG_EVENT))
         process_state_event(RECORD_UNLOCK, context.source, NO_BUTTON);
 
-    if (context.count == 1U &&
-        context_has(context, B_ALERT, SHORT_EVENT))
+    if (context_has(context, B_ALERT, SHORT_EVENT) || context_has(context, B_ALERT, DOUBLE_SHORT) || context_has(context, B_ALERT, LONG_EVENT))
         process_state_event(ALERT_TOGGLE, context.source, NO_BUTTON);
 
     if (context.count == 1U &&

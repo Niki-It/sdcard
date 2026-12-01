@@ -5,8 +5,7 @@
 #include "stm32f4xx_ll_gpio.h"
 
 #include "aic3104.h"
-#include "mux.h"
-#include "led_controller/led_raw.h"
+#include "remote_controller/remote_controller.h"
 
 #define CODEC_I2C_PORT       GPIOB
 #define CODEC_I2C_SCL_PIN    LL_GPIO_PIN_10

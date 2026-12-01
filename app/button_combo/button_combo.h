@@ -5,7 +5,7 @@
 #include <stdbool.h>
 #include "string.h"
 #include "source.h"
-#include "led_controller/led_controller.h"
+#include "remote_controller/remote_controller.h"
 
 #define BUTTON_COMBO_COUNT 10U
 

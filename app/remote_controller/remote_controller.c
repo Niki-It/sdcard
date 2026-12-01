@@ -43,33 +43,36 @@ static ControllerContext controllers[REMOTE_COUNT] =
 };
 
 static uint16_t led_state;
-static uint32_t last_send_tick;
 
+// --- Предварительные объявления функций ---
+
+static void process_controller(ControllerContext *controller, uint32_t uptime_ms);
+static void process_response(ControllerContext *controller, uint32_t uptime_ms);
+static void start_request(ControllerContext *controller, uint32_t uptime_ms);
+static void form_request(uint8_t *packet, uint8_t frame_number);
+static void decode_events(ButtonStatus *buttons, const uint8_t *response);
+void led_controller_usart_init(void);
 
 // --- Получение событий приложением ---
 
 void LedController_Update(uint32_t uptime_ms)
 {
-    // флаг готовности отправки
-    bool send_due = uptime_ms - last_send_tick >= REQUEST_PERIOD_MS;
-
-    if (send_due)
-        last_send_tick = uptime_ms;
-
     for (uint8_t i = 0; i < REMOTE_COUNT; ++i)
-        process_controller(&controllers[i], uptime_ms, send_due);
+        process_controller(&controllers[i], uptime_ms);
 }
 
-static void process_controller(
-    ControllerContext *controller,
-    uint32_t uptime_ms, bool send_due
-)
+static void process_controller(ControllerContext *controller,
+                               uint32_t uptime_ms)
 {
     if (controller->state == EXCHANGE_WAIT_RESPONSE)
         process_response(controller, uptime_ms);
 
-    if (controller->state == EXCHANGE_IDLE && send_due)
+    // Готов к отправке и с времени последнего запроса прошло нужное время
+    if (controller->state == EXCHANGE_IDLE &&
+        uptime_ms - controller->request_tick >= REQUEST_PERIOD_MS)
+    {
         start_request(controller, uptime_ms);
+    }
 }
 
 // --- Обмен с одним пультом ---
@@ -138,8 +141,8 @@ ButtonStatus LedController_GetButtons(void)
     }
 
     return (ButtonStatus)
-    { 
-        .source = OUTSOURCE 
+    {
+        .source = OUTSOURCE
     };
 }
 
@@ -148,7 +151,6 @@ ButtonStatus LedController_GetButtons(void)
 void LedController_Init(void)
 {
     led_state = 0U;
-    last_send_tick = 0U;
     for (uint8_t i = 0; i < REMOTE_COUNT; ++i)
     {
         ControllerContext *controller = &controllers[i];
@@ -262,5 +264,3 @@ void led_controller_nvic_init(void)
     NVIC_SetPriority(UART4_IRQn, 1U);
     NVIC_EnableIRQ(UART4_IRQn);
 }
-
-

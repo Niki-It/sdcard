@@ -11,9 +11,11 @@ typedef struct
 } BlinkState;
 
 static BlinkState blinking[LED_COUNT];
+static uint32_t current_tick;
 
 void LedBlink_Init(void)
 {
+    current_tick = 0U;
     for (uint8_t i = 0; i < LED_COUNT; ++i)
         blinking[i] = (BlinkState){0};
 }
@@ -23,12 +25,12 @@ static void finish_blink(BlinkState *item, uint16_t bit)
     // Нечётный остаток означает, что состояние инвертировано.
     if (item->toggles_left & 1U)
         LedController_Set(bit, LedController_Get(bit) == 0U);
+
     item->toggles_left = 0U;
 }
 
-void LedBlink_Start(
-    uint16_t mask, uint16_t count,
-    uint32_t period_ms, uint32_t uptime_ms)
+void LedBlink_Start(uint16_t mask, uint16_t count,
+                    uint32_t period_ms)
 {
     mask &= LED_ALL;
     if (mask == 0U || count == 0U)
@@ -45,8 +47,10 @@ void LedBlink_Start(
         BlinkState *item = &blinking[i];
         // Повторный Start сохраняет базовое состояние, а не текущую фазу.
         finish_blink(item, bit);
-        *item = (BlinkState){
-            .last_tick = uptime_ms,
+
+        *item = (BlinkState)
+        {
+            .last_tick = current_tick,
             .period_ms = period_ms,
             .toggles_left = count == LED_BLINK_FOREVER
                 ? UINT32_MAX : (uint32_t)count * 2U - 1U
@@ -68,6 +72,8 @@ void LedBlink_Stop(uint16_t mask)
 
 void LedBlink_Update(uint32_t uptime_ms)
 {
+    current_tick = uptime_ms;
+
     for (uint8_t i = 0; i < LED_COUNT; ++i)
     {
         BlinkState *item = &blinking[i];
@@ -80,7 +86,7 @@ void LedBlink_Update(uint32_t uptime_ms)
 
         uint16_t bit = (uint16_t)(1U << i);
 
-        // бесконечное мигание просто последний бит делаем либо 1 либо 0
+        // для бесконечного меняем последний бит toggles_left
         if (item->toggles_left >= INFINITE_TOGGLES_MIN)
         {
             item->toggles_left ^= steps & 1U;
@@ -96,7 +102,6 @@ void LedBlink_Update(uint32_t uptime_ms)
         }
 
         item->last_tick += steps * item->period_ms;
-        
         if (steps & 1U)
             LedController_Set(bit, LedController_Get(bit) == 0U);
     }

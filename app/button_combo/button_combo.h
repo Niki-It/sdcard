@@ -9,16 +9,16 @@
 
 #define BUTTON_COMBO_COUNT 10U
 
-#define B_ALERT  0U  // S1  !
-#define B_PRM    1U  // S2  ПРМ
-#define B_GGS1    2U  // S3  ГГС1
-#define B_F1     3U  // S4  Ф1
-#define B_GGS2   4U  // S5  ГГС2
-#define B_F2     5U  // S6  Ф2
-#define B_APB    6U  // S7  АПБ
-#define B_PLUS   7U  // S8  +
-#define B_MINUS  8U  // S9  -
-#define B_PRD    9U  // S10 ПРД
+#define B_ALERT  8U  // S1  !
+#define B_PRM    0U  // S2  ПРМ
+#define B_GGS1   1U  // S3  ГГС1
+#define B_F1     2U  // S4  Ф1
+#define B_GGS2   3U  // S5  ГГС2
+#define B_F2     4U  // S6  Ф2
+#define B_APB    5U  // S7  АПБ
+#define B_PLUS   9U  // S8  +
+#define B_MINUS  6U  // S9  -
+#define B_PRD    7U  // S10 ПРД
 
 typedef struct
 {

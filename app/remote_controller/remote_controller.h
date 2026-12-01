@@ -7,16 +7,38 @@
 
 // Светодиоды
 #define LED_VD1  (1U << 0)
+#define LED_PRM  LED_VD1
+
 #define LED_VD2  (1U << 1)
+#define LED_GGS1 LED_VD2
+
 #define LED_VD3  (1U << 2)
+#define LED_F1   LED_VD3
+
 #define LED_VD4  (1U << 3)
+#define LED_GGS2 LED_VD4
+
 #define LED_VD5  (1U << 4)
+#define LED_F2   LED_VD5
+
 #define LED_VD6  (1U << 5)
+#define LED_APB  LED_VD6
+
 #define LED_VD7  (1U << 6)
+#define LED_MINUS LED_VD7
+
 #define LED_VD8  (1U << 7)
+#define LED_PRD  LED_VD8
+
 #define LED_VD9  (1U << 8)
+#define LED_ALERT LED_VD9
+
 #define LED_VD10 (1U << 9)
+#define LED_PLUS LED_VD10
+
 #define LED_VD11 (1U << 10)
+#define LED_MICRO LED_VD11
+
 
 #define LED_COUNT 11U
 #define LED_ALL ((1U << LED_COUNT) - 1U)

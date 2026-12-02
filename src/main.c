@@ -81,7 +81,6 @@
 #define MODE_MASK(mode)             (UINT32_C(1) << (mode))
 #define NO_BUTTON                   (-1)
 #define NO_OUTPUT                   (-1)
-#define VOLUME_STEP                 5
 
 /* В C кнопка B_GGS из Python называется B_GGS1.
  * Привязка APB взята из Python: B_APB -> APB1, B_PRD -> APB2. */
@@ -96,14 +95,25 @@ typedef enum
 {
     VOLUME_RECEIVE = 0, VOLUME_GGS1, VOLUME_GGS2, VOLUME_APB1,
     VOLUME_APB2, VOLUME_ANNOUNCE, VOLUME_PHRASE_1, VOLUME_PHRASE_2,
-    VOLUME_COUNT
+    VOLUME_ALERT, VOLUME_ACHTUNG, VOLUME_COUNT
 } volume_target_t;
 
-typedef struct
+/* Начальная hardware-громкость: 0 = громче всего, 72 = тише всего.
+ * Любой целый код 0..72, не обязательно кратный 3.
+ * Значения проверяются до преобразования в uint8_t. */
+static const int initial_hardware_volume[VOLUME_COUNT] =
 {
-    uint8_t hardware;   /* Код ослабления AIC3104, не проценты. */
-    uint16_t software;  /* Счётчик допустимых шагов, шаг 5. */
-} volume_state_t;
+    [VOLUME_RECEIVE]  = 64,
+    [VOLUME_GGS1]     = 72,
+    [VOLUME_GGS2]     = 72,
+    [VOLUME_APB1]     = 72,
+    [VOLUME_APB2]     = 72,
+    [VOLUME_ANNOUNCE] = 72,
+    [VOLUME_PHRASE_1] = 72,
+    [VOLUME_PHRASE_2] = 72,
+    [VOLUME_ALERT]    = 72,
+    [VOLUME_ACHTUNG]  = 72
+};
 
 /* Логические линии не зависят от нумерации отдельных микросхем. */
 typedef enum
@@ -209,7 +219,7 @@ typedef struct
     bool record_invalid;
     bool record_storage_locked;
     // громкость
-    volume_state_t volume[VOLUME_COUNT];
+    uint8_t volume[VOLUME_COUNT]; /* Hardware-код ослабления. */
 } app_runtime_t;
 
 static const char *const mode_names[MODE_COUNT] = {
@@ -303,8 +313,14 @@ int main(void)
     aic3104_init_clocking();
     for (unsigned i = 0; i < VOLUME_COUNT; ++i)
     {
-        app.volume[i].hardware = aic3104_get_min_volume();
-        app.volume[i].software = 0U;
+        int hardware = initial_hardware_volume[i];
+        if (hardware < (int)aic3104_get_max_volume() ||
+            hardware > (int)aic3104_get_min_volume())
+        {
+            hardware = aic3104_get_min_volume();
+            printf("VOLUME CONFIG ERROR: target=%u; using %d\r\n", i, hardware);
+        }
+        app.volume[i] = (uint8_t)hardware;
     }
 
 
@@ -475,13 +491,13 @@ static void playback_set_i2s(uint8_t channels, bool enabled, uint8_t hardware)
     }
 }
 
-static FRESULT playback_start_file(const char *filename, uint8_t channels)
+static FRESULT playback_start_file(const char *filename, uint8_t channels, uint8_t hardware)
 {
     playback_set_amplifiers(channels, false);
 
     aic3104_soft_reset();
     aic3104_init_clocking();
-    playback_set_i2s(channels, true, aic3104_get_min_volume());
+    playback_set_i2s(channels, true, hardware);
 
     FRESULT result = audio_playback_start(filename);
 
@@ -513,7 +529,8 @@ static void playback_start_mode(
     app_mode_t mode,
     source_t source,
     uint8_t channels,
-    const char *filename
+    const char *filename,
+    uint8_t hardware
 )
 {
     if (app.record_storage_locked)
@@ -534,7 +551,7 @@ static void playback_start_mode(
         }
     }
 
-    FRESULT result = playback_start_file(filename, channels);
+    FRESULT result = playback_start_file(filename, channels, hardware);
 
     if (result != FR_OK)
     {
@@ -569,7 +586,8 @@ static void playback_end_mode(app_mode_t mode, uint8_t channels)
 static void start_alert(source_t source)
 {
     LedBlink_Start(LED_ALL, LED_BLINK_FOREVER, 300);
-    playback_start_mode(ALERT, source, ALERT_CHANNELS, ALERT_FILENAME);
+    playback_start_mode(ALERT, source, ALERT_CHANNELS, ALERT_FILENAME,
+                        app.volume[VOLUME_ALERT]);
 }
 
 static void end_alert(void)
@@ -582,7 +600,8 @@ static void end_alert(void)
 static void start_achtung(void)
 {
     LedBlink_Start(LED_ALL, LED_BLINK_FOREVER, 100);
-    playback_start_mode(ACHTUNG, OUTSOURCE, ACHTUNG_CHANNELS, ACHTUNG_FILENAME);
+    playback_start_mode(ACHTUNG, OUTSOURCE, ACHTUNG_CHANNELS, ACHTUNG_FILENAME,
+                        app.volume[VOLUME_ACHTUNG]);
 }
 
 static void end_achtung(void)
@@ -609,7 +628,7 @@ static void start_receive(source_t source, bool is_holding)
     mute_oper();
     /* Third physical input: X2 (X0/X1 are the two remotes). */
     switch_mux(SIG_TRK);
-    if (!aic3104_line1lp_right_lop_bypass(app.volume[VOLUME_RECEIVE].hardware))
+    if (!aic3104_line1lp_right_lop_bypass(app.volume[VOLUME_RECEIVE]))
     {
         printf("RECEIVE: codec setup failed\r\n");
         return;
@@ -660,7 +679,7 @@ static void start_transmission(app_mode_t mode, source_t source)
 
     mux_select(line->mux_number, input);
     swich_relay(line->relay_number, transmission_relay_for_mode(mode));
-    line->start_bypass(app.volume[transmission_volume_target(mode)].hardware);
+    line->start_bypass(app.volume[transmission_volume_target(mode)]);
     unmute_amplifiers(line->amplifier_channel);
 
     activate_mode(mode, source, true);
@@ -755,7 +774,7 @@ static FRESULT play_announce_file(const audio_file_t *file, uint8_t channels)
     }
 
     /* Не сбрасываем кодек: соседний канал может передавать звук через bypass. */
-    playback_set_i2s(channels, true, app.volume[VOLUME_ANNOUNCE].hardware);
+    playback_set_i2s(channels, true, app.volume[VOLUME_ANNOUNCE]);
 
     FRESULT result = audio_playback_start(file->pathfile);
 
@@ -880,7 +899,7 @@ static bool start_phrase(source_t source, uint8_t number, app_mode_t output, uin
     else if (line == NULL || line->channel_mask != channel) return false;
 
     const char *filename = number == 1U ? PHRASE_1_FILENAME : PHRASE_2_FILENAME;
-    uint8_t hardware = app.volume[number == 1U ? VOLUME_PHRASE_1 : VOLUME_PHRASE_2].hardware;
+    uint8_t hardware = app.volume[number == 1U ? VOLUME_PHRASE_1 : VOLUME_PHRASE_2];
 
     tud_disconnect();
 
@@ -1317,34 +1336,34 @@ static uint8_t volume_routes(volume_target_t target)
 
 static void change_volume(volume_target_t target, bool increase)
 {
-    volume_state_t next = app.volume[target];
+    uint8_t next = app.volume[target];
 
     LedBlink_Start(
         increase ? LED_PLUS : LED_MINUS,
         1,
         200
     );
-    bool changed = increase ? aic3104_volume_up(&next.hardware) :
-                              aic3104_volume_down(&next.hardware);
+    bool changed = increase ? aic3104_volume_up(&next) :
+                              aic3104_volume_down(&next);
     if (!changed) return;
 
     uint8_t routes = volume_routes(target);
-    if (routes != 0U && !aic3104_apply_volume(routes, next.hardware))
+    if (routes != 0U && !aic3104_apply_volume(routes, next))
     {
         printf("VOLUME ERROR: target=%u\r\n", (unsigned)target);
         return;
     }
-    next.software = increase ? next.software + VOLUME_STEP : next.software - VOLUME_STEP;
     app.volume[target] = next;
-    printf("VOLUME: target=%u hardware=%u software=%u\r\n",
-           (unsigned)target, (unsigned)next.hardware, (unsigned)next.software);
+    printf("VOLUME: target=%u hardware=%u\r\n",
+           (unsigned)target, (unsigned)next);
 }
 
 /* Периодические обработчики не содержат блокирующих ожиданий. */
 static handler_responce_t process_playback(
     app_mode_t mode,
     uint8_t channels,
-    const char *filename
+    const char *filename,
+    uint8_t hardware
 )
 {
     FRESULT result = audio_playback_task();
@@ -1359,7 +1378,7 @@ static handler_responce_t process_playback(
     {
         printf("PLAYBACK FINISHED: %s\r\n", filename);
 
-        result = playback_start_file(filename, channels);
+        result = playback_start_file(filename, channels, hardware);
 
         if (result != FR_OK)
         {
@@ -1373,12 +1392,14 @@ static handler_responce_t process_playback(
 
 static handler_responce_t process_alert(void)
 {
-    return process_playback(ALERT, ALERT_CHANNELS, ALERT_FILENAME);
+    return process_playback(ALERT, ALERT_CHANNELS, ALERT_FILENAME,
+                            app.volume[VOLUME_ALERT]);
 }
 
 static handler_responce_t process_achtung(void)
 {
-    return process_playback(ACHTUNG, ACHTUNG_CHANNELS, ACHTUNG_FILENAME);
+    return process_playback(ACHTUNG, ACHTUNG_CHANNELS, ACHTUNG_FILENAME,
+                            app.volume[VOLUME_ACHTUNG]);
 }
 
 static handler_responce_t process_receive(void) { return HANDLER_PROCESSING; }

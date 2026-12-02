@@ -16,7 +16,11 @@
                 "${workspaceFolder}/openocd/openocd_config.cfg"
             ],
             "runToEntryPoint": "main",
-            "preLaunchTask": "CMake Build"
+            "preLaunchTask": "CMake Build",
+            "serverArgs": [
+                "-speed",
+                "100"
+            ]
         }
     ]
 }

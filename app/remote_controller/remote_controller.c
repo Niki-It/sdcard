@@ -1,6 +1,6 @@
 #include "remote_controller.h"
 #include "remote_transport.h"
-// #include "remote_recovery.h"
+
 
 #include "customcrc8/new_crc8.h"
 #include <stm32f4xx_ll_bus.h>
@@ -14,6 +14,12 @@
 #define REQUEST_LENGTH       4U
 #define RESPONSE_LENGTH      5U
 #define FRAME_MASK           0x03U
+
+#define REMOTE_RECOVERY_EN 0
+
+#if REMOTE_RECOVERY_EN == 1
+#include "remote_recovery.h"
+#endif
 
 _Static_assert(RESPONSE_LENGTH <= REMOTE_TRANSPORT_RX_CAPACITY,
                "Transport RX buffer is too small");
@@ -33,7 +39,9 @@ typedef struct
     uint32_t request_tick;
     uint8_t frame_number;
     ButtonStatus buttons;
-    // RemoteRecoveryContext recovery;
+#if REMOTE_RECOVERY_EN == 1
+    RemoteRecoveryContext recovery;
+#endif
 } ControllerContext;
 
 static ControllerContext controllers[REMOTE_COUNT] =
@@ -88,7 +96,9 @@ static void process_response(ControllerContext *controller, uint32_t uptime_ms)
         frame_error = response[0] != controller->frame_number;
         if (!crc_error && !frame_error)
         {
-            // RemoteRecovery_OnSuccess(&controller->recovery, controller->source, controller->frame_number);
+            #if REMOTE_RECOVERY_EN == 1
+            RemoteRecovery_OnSuccess(&controller->recovery, controller->source, controller->frame_number);
+            #endif
             decode_events(&controller->buttons, response);
             controller->state = EXCHANGE_EVENTS_PENDING;
             return;
@@ -102,7 +112,10 @@ static void process_response(ControllerContext *controller, uint32_t uptime_ms)
 
     // Таймаут или ошибочный ответ: повторяем тот же кадр без Recovery.
     RemoteTransport_CancelResponse(controller->usart);
-    // RemoteRecovery_OnFailure(&controller->recovery, &controller->frame_number, crc_error, frame_error);
+
+    #if REMOTE_RECOVERY_EN == 1
+    RemoteRecovery_OnFailure(&controller->recovery, &controller->frame_number, crc_error, frame_error);
+    #endif
     controller->state = EXCHANGE_IDLE;
 }
 
@@ -113,7 +126,9 @@ static void start_request(ControllerContext *controller, uint32_t uptime_ms)
 
     const uint8_t *tx_data = packet;
     uint8_t tx_length = sizeof(packet);
-    // tx_data = RemoteRecovery_PrepareRequest(&controller->recovery, controller->source, controller->frame_number, packet, &tx_length);
+    #if REMOTE_RECOVERY_EN == 1
+    tx_data = RemoteRecovery_PrepareRequest(&controller->recovery, controller->source, controller->frame_number, packet, &tx_length);
+    #endif
 
     if (RemoteTransport_Send(controller->usart, tx_data, tx_length, RESPONSE_LENGTH))
     {

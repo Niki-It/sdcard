@@ -1788,13 +1788,16 @@ static void process_state_event(app_event_t event, source_t source, int button)
             break;
 
         case AUTO_RECEIVE_TOGGLE:
-            if (app.auto_receive)
+            if (!mode_is_active(ALERT) && !mode_is_active(ACHTUNG))
             {
-                if (mode_is_active(RECEIVE) && app.modes[RECEIVE].source == OUTSOURCE)
-                    end_receive();
-                end_auto_receive();
+                if (app.auto_receive)
+                {
+                    if (mode_is_active(RECEIVE) && app.modes[RECEIVE].source == OUTSOURCE)
+                        end_receive();
+                    end_auto_receive();
+                }
+                else start_auto_receive();
             }
-            else start_auto_receive();
             break;
 
         case TRK_PRESSED:
@@ -1889,10 +1892,13 @@ static void process_state_event(app_event_t event, source_t source, int button)
 
         case AUTO_ANNOUNCE_1_TOGGLE:
         case AUTO_ANNOUNCE_2_TOGGLE:
-            if (mode_is_active(ANNOUNCE) && app.modes[ANNOUNCE].source == OUTSOURCE) end_announce();
-            if (event == AUTO_ANNOUNCE_1_TOGGLE) set_auto_announce_1(!app.auto_announce_1);
-            else set_auto_announce_2(!app.auto_announce_2);
-            reset_auto_announce_sequence();
+            if (!mode_is_active(ALERT) && !mode_is_active(ACHTUNG))
+            {
+                if (mode_is_active(ANNOUNCE) && app.modes[ANNOUNCE].source == OUTSOURCE) end_announce();
+                if (event == AUTO_ANNOUNCE_1_TOGGLE) set_auto_announce_1(!app.auto_announce_1);
+                else set_auto_announce_2(!app.auto_announce_2);
+                reset_auto_announce_sequence();
+            }
             break;
 
         case AUTO_ANNOUNCE_FINISHED:

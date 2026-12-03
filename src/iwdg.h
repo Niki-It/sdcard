@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef IWDG_ENABLE
-#define IWDG_ENABLE  1U
+#define IWDG_ENABLE  0U
 #endif
 
 void IWDG_Init(void);

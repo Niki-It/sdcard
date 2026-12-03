@@ -305,7 +305,7 @@ int main(void)
     fs_unit(true);
     record_recover_files();
     tusb_init();
-    printf("Firmware started v1.0");
+    printf("Firmware started v1.0\n");
 
     if (app.record_storage_locked)
     {
@@ -336,15 +336,6 @@ int main(void)
 
     while (1)
     {
-        #if IWDG_ENABLE
-            if (uptime_ms >= 10000U)
-            {
-                while (1)
-                {
-                    __NOP();
-                }
-            }
-        #endif
         LedBlink_Update(uptime_ms);
         pin_polling();
         debounce_process(uptime_ms);

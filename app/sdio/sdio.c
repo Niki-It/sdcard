@@ -1,4 +1,3 @@
-#include "min_sdio_driver.h"
 #include "stm32f4xx_ll_utils.h"
 #include "core_cm4.h" // Для доступа к DWT
 #include "SEGGER_RTT.h"

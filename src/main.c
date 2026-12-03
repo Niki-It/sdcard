@@ -100,7 +100,7 @@ typedef enum
 /* Начальная hardware-громкость: 0 = громче всего, 72 = тише всего.
  * Любой целый код 0..72, не обязательно кратный 3.
  * Значения проверяются до преобразования в uint8_t. */
-#define GENERAL_AMP 72
+#define GENERAL_AMP 100
 static const int initial_hardware_volume[VOLUME_COUNT] =
 {
     [VOLUME_RECEIVE]  = GENERAL_AMP,

@@ -23,6 +23,7 @@
 #include "button_combo/button_combo.h"
 #include "storage/fs.h"
 #include "../lib/Helix/src/pub/mp3dec.h"
+#include "iwdg.h"
 #include "media/mp3_decoder.h"
 #include "media/wav_encoder.h"
 #include "media/wav_decoder.h"

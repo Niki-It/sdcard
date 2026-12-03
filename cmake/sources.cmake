@@ -36,6 +36,7 @@ set(SOURCES
     "src/cpp_smoke.cpp"
     "src/gpio.c"
     "src/hard_fault.c"
+    "src/iwdg.c"
     "src/main.c"
     "drivers/stm32f4xx_ll_adc.c"
     "drivers/stm32f4xx_ll_crc.c"

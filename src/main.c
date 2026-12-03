@@ -299,6 +299,8 @@ int main(void)
     setvbuf(stdout, NULL, _IONBF, 0);
     app_runtime_init();
     button_combo_init(BUTTON_COMBO_TIMEOUT_MS);
+
+    IWDG_Init();
     periph_init();
     fs_unit(true);
     record_recover_files();
@@ -334,6 +336,15 @@ int main(void)
 
     while (1)
     {
+        #if IWDG_ENABLE
+            if (uptime_ms >= 10000U)
+            {
+                while (1)
+                {
+                    __NOP();
+                }
+            }
+        #endif
         LedBlink_Update(uptime_ms);
         pin_polling();
         debounce_process(uptime_ms);
@@ -348,6 +359,8 @@ int main(void)
         process_state_logic();
         update_indication();
         tud_task();
+        
+        IWDT_Feed();
     }
 }
 
@@ -356,6 +369,7 @@ void periph_init(void)
 {
     /* Отладочный журнал и системное тактирование. */
     SEGGER_RTT_Init();
+    SEGGER_RTT_SetFlagsUpBuffer(0, SEGGER_RTT_MODE_NO_BLOCK_SKIP);
 
     Clock_Init();
     SystemCoreClockUpdate();

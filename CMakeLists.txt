@@ -12,7 +12,7 @@ project(${PROJECT_NAME} C CXX ASM)
 include(cmake/stm32.cmake)
 
 # Сбор исходников
-include(${CMAKE_SOURCE_DIR}/sources.cmake)
+include(${CMAKE_SOURCE_DIR}/cmake/sources.cmake)
 
 # Создание исполняемого файла
 add_executable(${PROJECT_NAME}.elf

@@ -77,9 +77,9 @@ void aic3104_init_clocking(void) {
 
 /* Аппаратное значение: код ослабления без бита включения маршрута.
  * Сохраняем диапазон и шаг исходного драйвера: 72..0, шаг 3. */
-#define AIC3104_VOLUME_MIN 72U
+#define AIC3104_VOLUME_MIN 100U
 #define AIC3104_VOLUME_MAX 0U
-#define AIC3104_VOLUME_STEP 3U
+#define AIC3104_VOLUME_STEP 4U
 
 uint8_t aic3104_get_min_volume(void) { return AIC3104_VOLUME_MIN; }
 uint8_t aic3104_get_max_volume(void) { return AIC3104_VOLUME_MAX; }

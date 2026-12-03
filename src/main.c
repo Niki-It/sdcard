@@ -11,7 +11,6 @@
 #define ALERT_FILENAME              "alarm.mp3"
 #define ACHTUNG_FILENAME            "fire.mp3"
 
-/* Один условный цикл Python заменён одной секундой реального времени. */
 #define RECEIVE_TIMEOUT_MS          3000U
 #define UNLOCK_RECORD_TIMEOUT_MS    15000U
 #define RECORD_1_FILENAME           "frase1.wav"

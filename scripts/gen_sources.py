@@ -16,7 +16,7 @@ DIRS = [
 
 SOURCE_EXTENSIONS = {".c", ".cpp", ".cc", ".cxx"}
 VAR_NAME = "SOURCES"
-OUTPUT_FILE = "sources.cmake"  # None = вывод в консоль
+OUTPUT_FILE = "cmake/sources.cmake"  # None = вывод в консоль
 # =======================
 
 
@@ -54,7 +54,7 @@ def generate_cmake_sources(sources: list[str], variable: str = "SOURCES") -> str
 
 
 def main() -> int:
-    # Предполагаем, что скрипт расположен в корне проекта.
+    # Корень проекта на один уровень выше scripts/.
     base_dir = Path(__file__).resolve().parent.parent
     sources = collect_source_files(DIRS, base_dir)
 

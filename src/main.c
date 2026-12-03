@@ -101,18 +101,19 @@ typedef enum
 /* Начальная hardware-громкость: 0 = громче всего, 72 = тише всего.
  * Любой целый код 0..72, не обязательно кратный 3.
  * Значения проверяются до преобразования в uint8_t. */
+#define GENERAL_AMP 72
 static const int initial_hardware_volume[VOLUME_COUNT] =
 {
-    [VOLUME_RECEIVE]  = 64,
-    [VOLUME_GGS1]     = 72,
-    [VOLUME_GGS2]     = 72,
-    [VOLUME_APB1]     = 72,
-    [VOLUME_APB2]     = 72,
-    [VOLUME_ANNOUNCE] = 72,
-    [VOLUME_PHRASE_1] = 72,
-    [VOLUME_PHRASE_2] = 72,
-    [VOLUME_ALERT]    = 72,
-    [VOLUME_ACHTUNG]  = 72
+    [VOLUME_RECEIVE]  = GENERAL_AMP,
+    [VOLUME_GGS1]     = GENERAL_AMP,
+    [VOLUME_GGS2]     = GENERAL_AMP,
+    [VOLUME_APB1]     = GENERAL_AMP,
+    [VOLUME_APB2]     = GENERAL_AMP,
+    [VOLUME_ANNOUNCE] = GENERAL_AMP,
+    [VOLUME_PHRASE_1] = GENERAL_AMP,
+    [VOLUME_PHRASE_2] = GENERAL_AMP,
+    [VOLUME_ALERT]    = GENERAL_AMP,
+    [VOLUME_ACHTUNG]  = GENERAL_AMP
 };
 
 /* Логические линии не зависят от нумерации отдельных микросхем. */

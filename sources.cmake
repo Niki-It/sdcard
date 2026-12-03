@@ -37,7 +37,6 @@ set(SOURCES
     "src/gpio.c"
     "src/hard_fault.c"
     "src/main.c"
-    "drivers/min_sdio_driver.c"
     "drivers/stm32f4xx_ll_adc.c"
     "drivers/stm32f4xx_ll_crc.c"
     "drivers/stm32f4xx_ll_dac.c"

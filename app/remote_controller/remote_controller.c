@@ -1,5 +1,6 @@
 #include "remote_controller.h"
 #include "remote_transport.h"
+#include <stddef.h>
 
 
 #include "customcrc8/new_crc8.h"
@@ -38,6 +39,7 @@ typedef struct
     ExchangeState state;
     uint32_t request_tick;
     uint8_t frame_number;
+    uint16_t led_state;
     ButtonStatus buttons;
 #if REMOTE_RECOVERY_EN == 1
     RemoteRecoveryContext recovery;
@@ -50,14 +52,14 @@ static ControllerContext controllers[REMOTE_COUNT] =
     { .usart = USART2, .source = REMOTE_2 }
 };
 
-static uint16_t led_state;
 
 // --- Предварительные объявления функций ---
 
 static void process_controller(ControllerContext *controller, uint32_t uptime_ms);
 static void process_response(ControllerContext *controller, uint32_t uptime_ms);
 static void start_request(ControllerContext *controller, uint32_t uptime_ms);
-static void form_request(uint8_t *packet, uint8_t frame_number);
+static void form_request(uint8_t *packet, uint8_t frame_number,
+                         uint16_t led_state);
 static void decode_events(ButtonStatus *buttons, const uint8_t *response);
 void led_controller_usart_init(void);
 
@@ -122,7 +124,7 @@ static void process_response(ControllerContext *controller, uint32_t uptime_ms)
 static void start_request(ControllerContext *controller, uint32_t uptime_ms)
 {
     uint8_t packet[REQUEST_LENGTH];
-    form_request(packet, controller->frame_number);
+    form_request(packet, controller->frame_number, controller->led_state);
 
     const uint8_t *tx_data = packet;
     uint8_t tx_length = sizeof(packet);
@@ -165,7 +167,6 @@ ButtonStatus LedController_GetButtons(void)
 
 void LedController_Init(void)
 {
-    led_state = 0U;
     for (uint8_t i = 0; i < REMOTE_COUNT; ++i)
     {
         ControllerContext *controller = &controllers[i];
@@ -180,23 +181,39 @@ void LedController_Init(void)
 
 // --- Управление светодиодами ---
 
-void LedController_Set(uint16_t mask, bool enabled)
+static ControllerContext *controller_for_source(source_t source)
 {
-    mask &= LED_ALL;
-    if (enabled)
-        led_state |= mask;
-    else
-        led_state &= (uint16_t)~mask;
+    for (uint8_t i = 0; i < REMOTE_COUNT; ++i)
+    {
+        if (controllers[i].source == source)
+            return &controllers[i];
+    }
+    return NULL;
 }
 
-uint16_t LedController_Get(uint16_t mask)
+void LedController_Set(source_t source, uint16_t mask, bool enabled)
 {
-    return led_state & mask;
+    ControllerContext *controller = controller_for_source(source);
+    if (controller == NULL)
+        return;
+
+    mask &= LED_ALL;
+    if (enabled)
+        controller->led_state |= mask;
+    else
+        controller->led_state &= (uint16_t)~mask;
+}
+
+uint16_t LedController_Get(source_t source, uint16_t mask)
+{
+    ControllerContext *controller = controller_for_source(source);
+    return controller != NULL ? controller->led_state & mask : 0U;
 }
 
 // --- Протокол ---
 
-static void form_request(uint8_t *packet, uint8_t frame_number)
+static void form_request(uint8_t *packet, uint8_t frame_number,
+                         uint16_t led_state)
 {
     packet[0] = frame_number & FRAME_MASK;
     packet[1] = (uint8_t)((led_state >> 8) & 0x07U);

@@ -74,11 +74,12 @@ void LedController_Init(void);
 void LedController_Update(uint32_t uptime_ms);
 ButtonStatus LedController_GetButtons(void);
 
-// Управление светодиодами
+// Управление светодиодами конкретного пульта (REMOTE_1 или REMOTE_2).
+// Другие source: Set ничего не делает, Get возвращает 0.
 /// @brief Зажечь или погасить указанные светодиоды enabled = true (зажечь) enabled = false (погасить)
-void LedController_Set(uint16_t mask, bool enabled);
+void LedController_Set(source_t source, uint16_t mask, bool enabled);
 // Текущая выходная маска (не подтверждённое состояние пульта).
-uint16_t LedController_Get(uint16_t mask);
+uint16_t LedController_Get(source_t source, uint16_t mask);
 
 // Настройка периферии. Init вызывает только настройку USART.
 void led_controller_clock_init(void);

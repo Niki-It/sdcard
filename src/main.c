@@ -277,7 +277,7 @@ static void process_state_logic(void);
 static void process_achtung_button(void);
 static void process_trk_button(void);
 static void record_recover_files(void);
-static void restore_blinking(void);
+static void update_indication(void);
 static uint16_t transmission_led_for_mode(app_mode_t mode);
 static uint16_t phrase_led_mask(uint8_t number, app_mode_t output);
 
@@ -335,18 +335,19 @@ int main(void)
 
     while (1)
     {
+        LedBlink_Update(uptime_ms);
         pin_polling();
         debounce_process(uptime_ms);
         process_achtung_button();
         process_trk_button();
 
-        LedBlink_Update(uptime_ms);
         LedController_Update(uptime_ms);
 
         ButtonStatus button_status = LedController_GetButtons();
         process_button_combinations(&button_status, uptime_ms);
 
         process_state_logic();
+        update_indication();
         tud_task();
     }
 }
@@ -366,6 +367,7 @@ void periph_init(void)
     NVIC_Init();
 
     LedController_Init();
+    LedBlink_Init();
     i2c_init();
 
     /* Карта памяти и её подключение к дисковому интерфейсу. */
@@ -586,41 +588,33 @@ static void playback_end_mode(app_mode_t mode, uint8_t channels)
 
 static void start_alert(source_t source)
 {
-    LedBlink_Start(LED_ALL, LED_BLINK_FOREVER, 300);
     playback_start_mode(ALERT, source, ALERT_CHANNELS, ALERT_FILENAME,
                         app.volume[VOLUME_ALERT]);
 }
 
 static void end_alert(void)
 {
-    LedBlink_Stop(LED_ALL);
     playback_end_mode(ALERT, ALERT_CHANNELS);
-    restore_blinking();
 }
 
 static void start_achtung(void)
 {
-    LedBlink_Start(LED_ALL, LED_BLINK_FOREVER, 100);
     playback_start_mode(ACHTUNG, OUTSOURCE, ACHTUNG_CHANNELS, ACHTUNG_FILENAME,
                         app.volume[VOLUME_ACHTUNG]);
 }
 
 static void end_achtung(void)
 {
-    LedBlink_Stop(LED_ALL);
     playback_end_mode(ACHTUNG, ACHTUNG_CHANNELS);
-    restore_blinking();
 }
 
 static void start_auto_receive(void)
 {
     app.auto_receive = true;
-    LedBlink_Start(LED_PRM, LED_BLINK_FOREVER, 500);
     printf("AUTO_RECEIVE: on\r\n");
 }
 static void end_auto_receive(void)
 {
-    LedBlink_Stop(LED_PRM);
     app.auto_receive = false;
     printf("AUTO_RECEIVE: off\r\n");
 }
@@ -637,7 +631,6 @@ static void start_receive(source_t source, bool is_holding)
     app.receive_timeout_started_ms = uptime_ms;
     activate_mode(RECEIVE, source, is_holding);
     unmute_oper();
-    LedBlink_Set(LED_PRM,true);
 }
 static void end_receive(void)
 {
@@ -645,9 +638,6 @@ static void end_receive(void)
     aic3104_line1lp_right_lop_bypass_stop();
     deactivate_mode(RECEIVE);
     app.receive_timeout_started_ms = 0U;
-
-    LedBlink_Set(LED_PRM, false);
-    restore_blinking();
 }
 static volume_target_t transmission_volume_target(app_mode_t mode)
 {
@@ -684,7 +674,6 @@ static void start_transmission(app_mode_t mode, source_t source)
     unmute_amplifiers(line->amplifier_channel);
 
     activate_mode(mode, source, true);
-    LedBlink_Set(transmission_led_for_mode(mode), true);
 }
 
 static void end_transmission(app_mode_t mode)
@@ -695,16 +684,10 @@ static void end_transmission(app_mode_t mode)
     mute_amplifier(line->amplifier_channel);
 
     deactivate_mode(mode);
-    LedBlink_Set(transmission_led_for_mode(mode), false);
 }
 static void set_auto_announce_1(bool enabled)
 {
     app.auto_announce_1 = enabled;
-
-    if (enabled)
-        LedBlink_Start(LED_F1, LED_BLINK_FOREVER, 300);
-    else
-        LedBlink_Set(LED_F1, false);
 
     printf("AUTO_ANNOUNCE_1: %u\r\n", (unsigned)enabled);
 }
@@ -712,11 +695,6 @@ static void set_auto_announce_1(bool enabled)
 static void set_auto_announce_2(bool enabled)
 {
     app.auto_announce_2 = enabled;
-
-    if (enabled)
-        LedBlink_Start(LED_F2, LED_BLINK_FOREVER, 300);
-    else
-        LedBlink_Set(LED_F2, false);
 
     printf("AUTO_ANNOUNCE_2: %u\r\n", (unsigned)enabled);
 }
@@ -830,7 +808,6 @@ static bool start_announce(uint8_t channels, source_t source, int button, const 
     app.announce_channels = channels;
     app.manual_announce_waiting = false;
 
-    LedBlink_Set(announce_led_mask(button, channels), true);
     activate_mode(ANNOUNCE, source, source != OUTSOURCE);
     return true;
 }
@@ -841,10 +818,6 @@ static void end_announce(void)
 
     stop_announce_audio();
 
-    LedBlink_Set(
-        announce_led_mask(app.announce_button, app.announce_channels),
-        false
-    );
     deactivate_mode(ANNOUNCE);
     app.announce_channels = 0U;
     app.announce_button = NO_BUTTON;
@@ -860,7 +833,6 @@ static void end_announce(void)
 static void set_announce_channels(uint8_t channels)
 {
     uint8_t removed = (uint8_t)(app.announce_channels & (uint8_t)~channels);
-    LedBlink_Set(announce_led_mask(NO_BUTTON, removed), false);
 
     playback_set_amplifiers(removed, false);
 
@@ -943,7 +915,6 @@ static bool start_phrase(source_t source, uint8_t number, app_mode_t output, uin
     app.phrase_output = (int)output;
     app.phrase_channel = channel;
     activate_mode(PHRASE, source, false);
-    LedBlink_Set(phrase_led_mask(number, output), true);
     printf("PHRASE START: %s, output=%s\r\n", filename, oper ? "OPER" : mode_names[output]);
     return true;
 }
@@ -973,11 +944,6 @@ static void end_phrase(void)
         }
     }
 
-
-    LedBlink_Set(
-        phrase_led_mask(app.phrase_number, app.phrase_output),
-        false
-    );
     deactivate_mode(PHRASE);
     app.phrase_number = 0U;
     app.phrase_output = NO_OUTPUT;
@@ -988,7 +954,6 @@ static void enable_record_unlock(void)
     app.unlock_record = true;
     app.unlock_record_started_ms = uptime_ms;
 
-    LedBlink_Start(LED_F1 | LED_F2, LED_BLINK_FOREVER, 150);
     printf("UNLOCK_RECORD: on\r\n");
 }
 static void clear_record_unlock(void)
@@ -996,7 +961,6 @@ static void clear_record_unlock(void)
     app.unlock_record = false;
     app.unlock_record_started_ms = 0U;
 
-    LedBlink_Stop(LED_F1 | LED_F2);
     printf("UNLOCK_RECORD: expired\r\n");
 }
 
@@ -1246,12 +1210,6 @@ static bool start_record(source_t source, int button)
     app.record_button = button;
     app.record_invalid = false;
 
-    LedBlink_Start(
-        button == B_F1 ? LED_F1 : LED_F2,
-        LED_BLINK_FOREVER,
-        100
-    );
-
     activate_mode(RECORD, source, true);
     printf("RECORD START: %s\r\n", paths->temporary);
     return true;
@@ -1312,7 +1270,6 @@ static void end_record(bool invalid)
 
     printf("RECORD END: button=%d invalid=%u\r\n", app.record_button, (unsigned)invalid);
     
-    LedBlink_Stop(app.record_button == B_F1 ? LED_F1 : LED_F2);
     deactivate_mode(RECORD);
     app.record_button = NO_BUTTON;
     app.record_invalid = false;
@@ -1335,12 +1292,12 @@ static uint8_t volume_routes(volume_target_t target)
     }
 }
 
-static void change_volume(volume_target_t target, bool increase)
+static void change_volume(volume_target_t target, bool increase, source_t source)
 {
     uint8_t next = app.volume[target];
 
     LedBlink_Start(
-        increase ? LED_PLUS : LED_MINUS,
+        source, increase ? LED_PLUS : LED_MINUS,
         1,
         200
     );
@@ -2121,7 +2078,7 @@ static void process_state_event(app_event_t event, source_t source, int button)
             if (!mode_is_active(mode) || app.modes[mode].source != source ||
                 !app.modes[mode].is_holding) return;
             if (mode == RECORD && !app.record_invalid) invalidate_record();
-            change_volume(target, event == VOLUME_UP);
+            change_volume(target, event == VOLUME_UP, source);
             break;
         }
         default:
@@ -2243,16 +2200,107 @@ static void process_trk_button(void)
     }
 }
 
-static void restore_blinking(void)
+// Индикация — производная от состояния приложения.
+typedef enum
 {
-    if (app.auto_receive && !mode_is_active(RECEIVE))
-        LedBlink_Start(LED_PRM, LED_BLINK_FOREVER, 300);
+    INDICATION_OFF,
+    INDICATION_ON,
+    INDICATION_AUTO_RECEIVE,
+    INDICATION_AUTO_ANNOUNCE,
+    INDICATION_RECORD_UNLOCK,
+    INDICATION_RECORD,
+    INDICATION_ALERT,
+    INDICATION_ACHTUNG
+} indication_t;
 
+static const uint16_t indication_period_ms[] =
+{
+    [INDICATION_AUTO_RECEIVE] = 500U,
+    [INDICATION_AUTO_ANNOUNCE] = 300U,
+    [INDICATION_RECORD_UNLOCK] = 150U,
+    [INDICATION_RECORD] = 100U,
+    [INDICATION_ALERT] = 300U,
+    [INDICATION_ACHTUNG] = 100U
+};
+
+static void set_indication(uint8_t *indication, uint16_t mask, indication_t value)
+{
+    for (uint8_t i = 0; i < LED_COUNT; ++i)
+    {
+        if (mask & (1U << i))
+            indication[i] = value;
+    }
+}
+
+static bool mode_visible_on(app_mode_t mode, source_t source)
+{
+    return mode_is_active(mode) &&
+           (app.modes[mode].source == source || app.modes[mode].source == OUTSOURCE);
+}
+
+static void update_remote_indication(source_t source, uint8_t *previous)
+{
+    uint8_t indication[LED_COUNT] = {INDICATION_OFF};
+
+    // Общие настройки действуют на обоих пультах.
+    if (app.auto_receive)
+        set_indication(indication, LED_PRM, INDICATION_AUTO_RECEIVE);
     if (app.auto_announce_1)
-        LedBlink_Start(LED_F1, LED_BLINK_FOREVER, 300);
-
+        set_indication(indication, LED_F1, INDICATION_AUTO_ANNOUNCE);
     if (app.auto_announce_2)
-        LedBlink_Start(LED_F2, LED_BLINK_FOREVER, 300);
+        set_indication(indication, LED_F2, INDICATION_AUTO_ANNOUNCE);
+
+    // Ручные режимы отображаются только у владельца, автоматические — у обоих.
+    if (mode_visible_on(RECEIVE, source))
+        set_indication(indication, LED_PRM, INDICATION_ON);
+    for (app_mode_t mode = GGS1; mode <= APB2; ++mode)
+    {
+        if (mode_visible_on(mode, source))
+            set_indication(indication, transmission_led_for_mode(mode), INDICATION_ON);
+    }
+    if (mode_visible_on(ANNOUNCE, source))
+        set_indication(indication, announce_led_mask(app.announce_button,
+                                                    app.announce_channels), INDICATION_ON);
+    if (mode_visible_on(PHRASE, source))
+        set_indication(indication, phrase_led_mask(app.phrase_number,
+                                                  (app_mode_t)app.phrase_output), INDICATION_ON);
+
+    // Разрешение записи общее, сама запись имеет владельца.
+    if (app.unlock_record)
+        set_indication(indication, LED_F1 | LED_F2, INDICATION_RECORD_UNLOCK);
+    if (mode_visible_on(RECORD, source))
+        set_indication(indication, app.record_button == B_F1 ? LED_F1 : LED_F2, INDICATION_RECORD);
+
+    // Тревога перекрывает всю индикацию на обоих пультах.
+    if (mode_is_active(ACHTUNG))
+        set_indication(indication, LED_ALL, INDICATION_ACHTUNG);
+    else if (mode_is_active(ALERT))
+        set_indication(indication, LED_ALL, INDICATION_ALERT);
+
+    // Не перезапускаем мигание, если требуемая индикация не изменилась.
+    for (uint8_t i = 0; i < LED_COUNT; ++i)
+    {
+        if (indication[i] == previous[i])
+            continue;
+
+        uint16_t bit = (uint16_t)(1U << i);
+        if (indication[i] <= INDICATION_ON)
+            LedBlink_Set(source, bit, indication[i] == INDICATION_ON);
+        else
+        {
+            LedBlink_Set(source, bit, false);
+            LedBlink_Start(source, bit, LED_BLINK_FOREVER,
+                           indication_period_ms[indication[i]]);
+        }
+        previous[i] = indication[i];
+    }
+}
+
+static void update_indication(void)
+{
+    static uint8_t previous[2][LED_COUNT];
+    update_remote_indication(REMOTE_1, previous[0]);
+    update_remote_indication(REMOTE_2, previous[1]);
 }
 
 /* Обработчик системного таймера: только счётчик, без логики режимов. */

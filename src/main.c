@@ -1,6 +1,14 @@
 #include "main.h"
 #include "string.h"
 
+/* Настройка громкости */
+#define VOLUME_STEP_DB       2    // Шаг, дБ
+#define VOLUME_STEP_COUNT    15   // Количество шагов
+#define VOLUME_FILE_BASE_DB  (-5) // Базовая громкость файлов, дБ
+
+/* 0 — громкость по каналу, 1 — отдельная громкость Ф1/Ф2 */
+#define PHRASE_VOLUME_POLICY 0
+
 #define DEBOUNCE_PERIOD_MS          1U
 #define ACHTUNG_DEBOUNCE_THRESHOLD  5U
 #define TRK_DEBOUNCE_THRESHOLD      15U
@@ -11,8 +19,8 @@
 #define ALERT_FILENAME              "alarm.mp3"
 #define ACHTUNG_FILENAME            "fire.mp3"
 
-#define RECEIVE_TIMEOUT_MS          3000U
-#define UNLOCK_RECORD_TIMEOUT_MS    15000U
+#define RECEIVE_TIMEOUT_MS          1000U
+#define UNLOCK_RECORD_TIMEOUT_MS    4000U
 #define RECORD_1_FILENAME           "frase1.wav"
 #define RECORD_2_FILENAME           "frase2.wav"
 #define PHRASE_1_FILENAME           RECORD_1_FILENAME
@@ -96,24 +104,6 @@ typedef enum
     VOLUME_APB2, VOLUME_ANNOUNCE, VOLUME_PHRASE_1, VOLUME_PHRASE_2,
     VOLUME_ALERT, VOLUME_ACHTUNG, VOLUME_COUNT
 } volume_target_t;
-
-/* Начальная hardware-громкость: 0 = громче всего, 72 = тише всего.
- * Любой целый код 0..72, не обязательно кратный 3.
- * Значения проверяются до преобразования в uint8_t. */
-#define GENERAL_AMP 106
-static const int initial_hardware_volume[VOLUME_COUNT] =
-{
-    [VOLUME_RECEIVE]  = GENERAL_AMP,
-    [VOLUME_GGS1]     = GENERAL_AMP,
-    [VOLUME_GGS2]     = GENERAL_AMP,
-    [VOLUME_APB1]     = GENERAL_AMP,
-    [VOLUME_APB2]     = GENERAL_AMP,
-    [VOLUME_ANNOUNCE] = GENERAL_AMP,
-    [VOLUME_PHRASE_1] = GENERAL_AMP,
-    [VOLUME_PHRASE_2] = GENERAL_AMP,
-    [VOLUME_ALERT]    = GENERAL_AMP,
-    [VOLUME_ACHTUNG]  = GENERAL_AMP
-};
 
 /* Логические линии не зависят от нумерации отдельных микросхем. */
 typedef enum
@@ -219,7 +209,7 @@ typedef struct
     bool record_invalid;
     bool record_storage_locked;
     // громкость
-    uint8_t volume[VOLUME_COUNT]; /* Hardware-код ослабления. */
+    uint8_t volume[VOLUME_COUNT]; /* Логическая ступень ослабления. */
 } app_runtime_t;
 
 static const char *const mode_names[MODE_COUNT] = {
@@ -314,16 +304,7 @@ int main(void)
     aic3104_init();
     aic3104_init_clocking();
     for (unsigned i = 0; i < VOLUME_COUNT; ++i)
-    {
-        int hardware = initial_hardware_volume[i];
-        if (hardware < (int)aic3104_get_max_volume() ||
-            hardware > (int)aic3104_get_min_volume())
-        {
-            hardware = aic3104_get_min_volume();
-            printf("VOLUME CONFIG ERROR: target=%u; using %d\r\n", i, hardware);
-        }
-        app.volume[i] = (uint8_t)hardware;
-    }
+        app.volume[i] = VOLUME_STEP_COUNT;
 
 
     i2s_dma_init();
@@ -453,6 +434,33 @@ static void deactivate_mode(app_mode_t mode)
     printf("END %s\r\n", mode_names[mode]);
 }
 
+/* Проверка настроек: коды 118..127 означают Mute. */
+#if VOLUME_STEP_DB < 1 || VOLUME_STEP_DB > 58 || \
+    VOLUME_STEP_COUNT < 1 || VOLUME_STEP_COUNT > 58 || \
+    VOLUME_FILE_BASE_DB > 0 || VOLUME_FILE_BASE_DB < -58
+#error "Invalid volume settings"
+#endif
+#if (2 * VOLUME_STEP_DB * VOLUME_STEP_COUNT) > AIC3104_VOLUME_MAX_CODE || \
+    (2 * (VOLUME_STEP_DB * VOLUME_STEP_COUNT - VOLUME_FILE_BASE_DB)) > AIC3104_VOLUME_MAX_CODE
+#error "Volume range exceeds codec non-mute codes 0..117"
+#endif
+#if PHRASE_VOLUME_POLICY != 0 && PHRASE_VOLUME_POLICY != 1
+#error "PHRASE_VOLUME_POLICY must be 0 or 1"
+#endif
+
+/* Один код ослабления = номинально 0,5 дБ. BYPASS: база 0 дБ. */
+static uint8_t volume_code(bool file_playback, uint8_t step)
+{
+    int gain_db = (file_playback ? VOLUME_FILE_BASE_DB : 0)
+                  - (int)step * VOLUME_STEP_DB;
+    return (uint8_t)(-gain_db * 2);
+}
+
+static uint8_t volume_hardware(volume_target_t target, bool file_playback)
+{
+    return volume_code(file_playback, app.volume[target]);
+}
+
 static bool playback_line_enabled(const transmission_line_config_t *line, uint8_t channels)
 {
     return (channels & line->channel_mask) != 0U;
@@ -478,6 +486,7 @@ static void playback_set_amplifiers(uint8_t channels, bool enabled)
     }
 }
 
+/* hardware используется только при enabled == true; при остановке передаём 0U. */
 static void playback_set_i2s(uint8_t channels, bool enabled, uint8_t hardware)
 {
     for (unsigned i = 0U; i < TRANSMISSION_LINE_COUNT; ++i)
@@ -510,7 +519,7 @@ static FRESULT playback_start_file(const char *filename, uint8_t channels, uint8
 
     if (result != FR_OK)
     {
-        playback_set_i2s(channels, false, aic3104_get_min_volume());
+        playback_set_i2s(channels, false, 0U);
         return result;
     }
 
@@ -585,7 +594,7 @@ static void playback_end_mode(app_mode_t mode, uint8_t channels)
         }
     }
 
-    playback_set_i2s(channels, false, aic3104_get_min_volume());
+    playback_set_i2s(channels, false, 0U);
     deactivate_mode(mode);
     playback_restore_usb();
 }
@@ -593,7 +602,7 @@ static void playback_end_mode(app_mode_t mode, uint8_t channels)
 static void start_alert(source_t source)
 {
     playback_start_mode(ALERT, source, ALERT_CHANNELS, ALERT_FILENAME,
-                        app.volume[VOLUME_ALERT]);
+                        volume_hardware(VOLUME_ALERT, true));
 }
 
 static void end_alert(void)
@@ -604,7 +613,7 @@ static void end_alert(void)
 static void start_achtung(void)
 {
     playback_start_mode(ACHTUNG, OUTSOURCE, ACHTUNG_CHANNELS, ACHTUNG_FILENAME,
-                        app.volume[VOLUME_ACHTUNG]);
+                        volume_hardware(VOLUME_ACHTUNG, true));
 }
 
 static void end_achtung(void)
@@ -627,7 +636,7 @@ static void start_receive(source_t source, bool is_holding)
     mute_oper();
     /* Third physical input: X2 (X0/X1 are the two remotes). */
     switch_mux(SIG_TRK);
-    if (!aic3104_line1lp_right_lop_bypass(app.volume[VOLUME_RECEIVE]))
+    if (!aic3104_line1lp_right_lop_bypass(volume_hardware(VOLUME_RECEIVE, false)))
     {
         printf("RECEIVE: codec setup failed\r\n");
         return;
@@ -674,7 +683,7 @@ static void start_transmission(app_mode_t mode, source_t source)
 
     mux_select(line->mux_number, input);
     swich_relay(line->relay_number, transmission_relay_for_mode(mode));
-    line->start_bypass(app.volume[transmission_volume_target(mode)]);
+    line->start_bypass(volume_hardware(transmission_volume_target(mode), false));
     unmute_amplifiers(line->amplifier_channel);
 
     activate_mode(mode, source, true);
@@ -738,7 +747,7 @@ static void stop_announce_audio(void)
         }
     }
 
-    playback_set_i2s(app.announce_channels, false, aic3104_get_min_volume());
+    playback_set_i2s(app.announce_channels, false, 0U);
     app.announce_audio_running = false;
 }
 
@@ -757,7 +766,7 @@ static FRESULT play_announce_file(const audio_file_t *file, uint8_t channels)
     }
 
     /* Не сбрасываем кодек: соседний канал может передавать звук через bypass. */
-    playback_set_i2s(channels, true, app.volume[VOLUME_ANNOUNCE]);
+    playback_set_i2s(channels, true, volume_hardware(VOLUME_ANNOUNCE, true));
 
     FRESULT result = audio_playback_start(file->pathfile);
 
@@ -773,7 +782,7 @@ static FRESULT play_announce_file(const audio_file_t *file, uint8_t channels)
             }
         }
 
-        playback_set_i2s(channels, false, aic3104_get_min_volume());
+        playback_set_i2s(channels, false, 0U);
         printf("ANNOUNCE PLAYBACK ERROR: %s (%d)\r\n", file->pathfile, (int)result);
         return result;
     }
@@ -842,7 +851,7 @@ static void set_announce_channels(uint8_t channels)
 
     if (app.announce_audio_running)
     {
-        playback_set_i2s(removed, false, aic3104_get_min_volume());
+        playback_set_i2s(removed, false, 0U);
     }
 
     /* Декодирование и воспроизведение на оставшихся каналах не прерываются. */
@@ -862,6 +871,17 @@ static uint16_t phrase_led_mask(uint8_t number, app_mode_t output)
     return mask;
 }
 
+static volume_target_t phrase_volume_target(uint8_t number, app_mode_t output)
+{
+#if PHRASE_VOLUME_POLICY == 1
+    (void)output;
+    return number == 1U ? VOLUME_PHRASE_1 : VOLUME_PHRASE_2;
+#else
+    (void)number;
+    return output == RECEIVE ? VOLUME_RECEIVE : transmission_volume_target(output);
+#endif
+}
+
 static bool start_phrase(source_t source, uint8_t number, app_mode_t output, uint8_t channel)
 {
     if (app.record_storage_locked) return false;
@@ -876,7 +896,7 @@ static bool start_phrase(source_t source, uint8_t number, app_mode_t output, uin
     else if (line == NULL || line->channel_mask != channel) return false;
 
     const char *filename = number == 1U ? PHRASE_1_FILENAME : PHRASE_2_FILENAME;
-    uint8_t hardware = app.volume[number == 1U ? VOLUME_PHRASE_1 : VOLUME_PHRASE_2];
+    uint8_t hardware = volume_hardware(phrase_volume_target(number, output), true);
 
     tud_disconnect();
 
@@ -960,12 +980,12 @@ static void enable_record_unlock(void)
 
     printf("UNLOCK_RECORD: on\r\n");
 }
-static void clear_record_unlock(void)
+static void clear_record_unlock(const char *reason)
 {
     app.unlock_record = false;
     app.unlock_record_started_ms = 0U;
 
-    printf("UNLOCK_RECORD: expired\r\n");
+    printf("UNLOCK_RECORD: %s\r\n", reason);
 }
 
 static const record_file_paths_t *record_paths_for_button(int button)
@@ -1184,7 +1204,7 @@ static bool start_record(source_t source, int button)
         result = wav_recording_start(paths->temporary);
     }
 
-    clear_record_unlock();
+    clear_record_unlock("consumed");
 
     if (result != FR_OK)
     {
@@ -1279,7 +1299,7 @@ static void end_record(bool invalid)
     app.record_invalid = false;
 }
 /* Только маршруты выбранного владельца.
- * Громкость фразы в RECORD сохраняется для последующего воспроизведения. */
+ * В независимой политике громкость фразы в RECORD меняется только в памяти. */
 static uint8_t volume_routes(volume_target_t target)
 {
     switch (target)
@@ -1305,19 +1325,31 @@ static void change_volume(volume_target_t target, bool increase, source_t source
         1,
         200
     );
-    bool changed = increase ? aic3104_volume_up(&next) :
-                              aic3104_volume_down(&next);
-    if (!changed) return;
+    if (increase)
+    {
+        if (next == 0U) return;
+        --next;
+    }
+    else
+    {
+        if (next >= VOLUME_STEP_COUNT) return;
+        ++next;
+    }
 
     uint8_t routes = volume_routes(target);
-    if (routes != 0U && !aic3104_apply_volume(routes, next))
+    /* ПРМ/ГГС/АПБ — BYPASS; оповещение и независимые фразы — файлы. */
+    bool file_playback = target == VOLUME_ANNOUNCE || target == VOLUME_PHRASE_1 ||
+                         target == VOLUME_PHRASE_2 || target == VOLUME_ALERT ||
+                         target == VOLUME_ACHTUNG;
+    uint8_t hardware = volume_code(file_playback, next);
+    if (routes != 0U && !aic3104_apply_volume(routes, hardware))
     {
         printf("VOLUME ERROR: target=%u\r\n", (unsigned)target);
         return;
     }
     app.volume[target] = next;
-    printf("VOLUME: target=%u hardware=%u\r\n",
-           (unsigned)target, (unsigned)next);
+    printf("VOLUME: target=%u step=%u hardware=%u\r\n",
+           (unsigned)target, (unsigned)next, (unsigned)hardware);
 }
 
 /* Периодические обработчики не содержат блокирующих ожиданий. */
@@ -1355,13 +1387,13 @@ static handler_responce_t process_playback(
 static handler_responce_t process_alert(void)
 {
     return process_playback(ALERT, ALERT_CHANNELS, ALERT_FILENAME,
-                            app.volume[VOLUME_ALERT]);
+                            volume_hardware(VOLUME_ALERT, true));
 }
 
 static handler_responce_t process_achtung(void)
 {
     return process_playback(ACHTUNG, ACHTUNG_CHANNELS, ACHTUNG_FILENAME,
-                            app.volume[VOLUME_ACHTUNG]);
+                            volume_hardware(VOLUME_ACHTUNG, true));
 }
 
 static handler_responce_t process_receive(void) { return HANDLER_PROCESSING; }
@@ -1735,7 +1767,7 @@ static void process_state_event(app_event_t event, source_t source, int button)
     /* Комбинации обрабатываются раньше process_state_logic(). Не позволяем
      * просроченному разрешению запустить запись на границе тайм-аута. */
     if (app.unlock_record && process_record_unlock() == HANDLER_FINISHED)
-        clear_record_unlock();
+        clear_record_unlock("expired");
 
     switch (event)
     {
@@ -1747,13 +1779,18 @@ static void process_state_event(app_event_t event, source_t source, int button)
 
         case RECORD_UNLOCK:
             if (!remote_source(source)) return;
-            if (mode_is_active(RECORD) ||
-                (mode_is_active(ANNOUNCE) && app.modes[ANNOUNCE].is_holding)) return;
+            if (mode_is_active(RECORD)) return;
+            if (app.unlock_record)
+            {
+                clear_record_unlock("cancelled");
+                break;
+            }
+            if (mode_is_active(ANNOUNCE) && app.modes[ANNOUNCE].is_holding) return;
             enable_record_unlock();
             break;
 
         case RECORD_UNLOCK_EXPIRED:
-            if (source == OUTSOURCE && app.unlock_record) clear_record_unlock();
+            if (source == OUTSOURCE && app.unlock_record) clear_record_unlock("expired");
             break;
 
         case RECORD_ERROR:
@@ -2072,9 +2109,15 @@ static void process_state_event(app_event_t event, source_t source, int button)
                 case B_F2:
                     if (mode_is_active(RECORD))
                     {
+#if PHRASE_VOLUME_POLICY == 1
                         mode = RECORD;
                         if (button != app.record_button) return;
                         target = button == B_F1 ? VOLUME_PHRASE_1 : VOLUME_PHRASE_2;
+#else
+                        /* Регулировки в RECORD нет. Общее правило invalidation
+                         * в RECORD_CHECK_COMBINATION остаётся без изменений. */
+                        return;
+#endif
                     }
                     else
                     {

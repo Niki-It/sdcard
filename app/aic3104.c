@@ -75,35 +75,35 @@ void aic3104_init_clocking(void) {
  * Настройка громкости
  * ========================================================================== */
 
-/* Аппаратное значение: код ослабления без бита включения маршрута.
- * Сохраняем диапазон и шаг исходного драйвера: 72..0, шаг 3. */
-#define AIC3104_VOLUME_MIN 106U
-#define AIC3104_VOLUME_MAX 10U
-#define AIC3104_VOLUME_STEP 4U
-
-uint8_t aic3104_get_min_volume(void) { return AIC3104_VOLUME_MIN; }
-uint8_t aic3104_get_max_volume(void) { return AIC3104_VOLUME_MAX; }
-
-bool aic3104_volume_up(uint8_t *hardware)
+uint8_t aic3104_volume_code(bool file_playback, uint8_t attenuation_step)
 {
-    if (hardware == NULL || *hardware > AIC3104_VOLUME_MIN ||
-        *hardware == AIC3104_VOLUME_MAX) return false;
-    *hardware = *hardware <= AIC3104_VOLUME_STEP ? AIC3104_VOLUME_MAX :
-                (uint8_t)(*hardware - AIC3104_VOLUME_STEP);
+    if (attenuation_step > AIC3104_VOLUME_STEP_COUNT)
+        attenuation_step = AIC3104_VOLUME_STEP_COUNT;
+
+    unsigned base = file_playback ? AIC3104_VOLUME_FILE_BASE_CODE :
+                                    AIC3104_VOLUME_BYPASS_BASE_CODE;
+    return (uint8_t)(base + attenuation_step * AIC3104_VOLUME_STEP_CODE);
+}
+
+bool aic3104_volume_step_up(uint8_t *attenuation_step)
+{
+    if (attenuation_step == NULL || *attenuation_step == 0U ||
+        *attenuation_step > AIC3104_VOLUME_STEP_COUNT) return false;
+    --(*attenuation_step);
     return true;
 }
 
-bool aic3104_volume_down(uint8_t *hardware)
+bool aic3104_volume_step_down(uint8_t *attenuation_step)
 {
-    if (hardware == NULL || *hardware >= AIC3104_VOLUME_MIN) return false;
-    *hardware = *hardware >= AIC3104_VOLUME_MIN - AIC3104_VOLUME_STEP ?
-                AIC3104_VOLUME_MIN : (uint8_t)(*hardware + AIC3104_VOLUME_STEP);
+    if (attenuation_step == NULL || *attenuation_step >= AIC3104_VOLUME_STEP_COUNT)
+        return false;
+    ++(*attenuation_step);
     return true;
 }
 
 static uint8_t aic3104_route_value(uint8_t hardware)
 {
-    if (hardware > AIC3104_VOLUME_MIN) hardware = AIC3104_VOLUME_MIN;
+    if (hardware > AIC3104_VOLUME_MAX_CODE) hardware = AIC3104_VOLUME_MAX_CODE;
     return AIC3104_ROUTE_ENABLE | hardware;
 }
 
@@ -119,7 +119,7 @@ bool aic3104_apply_volume(uint8_t routes, uint8_t hardware)
     };
     uint8_t previous[5] = {0};
     uint8_t buf[2] = {0, AIC3104_PAGE_0};
-    if (hardware > AIC3104_VOLUME_MIN || routes == 0U || (routes & 0xE0U)) return false;
+    if (hardware > AIC3104_VOLUME_MAX_CODE || routes == 0U || (routes & 0xE0U)) return false;
     if (i2c_master_tx(AIC3104_I2C_ADDR, buf, 2, I2C_TIMEOUT_MS) != 0) return false;
     for (unsigned i = 0; i < 5; ++i)
     {
@@ -199,7 +199,7 @@ void aic3104_line1rp_hprout_bypass_stop(void)
  * R93 bit 2 is reserved, so use 0x00 for OFF (not HP's 0x04). */
 bool aic3104_line1lp_right_lop_bypass(uint8_t hardware)
 {
-    if (hardware > AIC3104_VOLUME_MIN) return false;
+    if (hardware > AIC3104_VOLUME_MAX_CODE) return false;
     const uint8_t setup[][2] = {
         {0, AIC3104_PAGE_0},
         {AIC3104_REG_RIGHT_LOP_LEVEL, 0x00},
@@ -291,7 +291,7 @@ void aic3104_i2s_hplout(uint8_t hardware)
  * Общие регистры R7/R37 изменяются только в части правого DAC. */
 bool aic3104_i2s_right_lop(uint8_t hardware)
 {
-    if (hardware > AIC3104_VOLUME_MIN) return false;
+    if (hardware > AIC3104_VOLUME_MAX_CODE) return false;
 
     uint8_t page[2] = {0, AIC3104_PAGE_0};
 

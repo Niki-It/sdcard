@@ -53,13 +53,49 @@ void aic3104_i2s_right_lop_stop(void);
 #define AIC3104_VOLUME_I2S_2    0x08U
 #define AIC3104_VOLUME_RECEIVE  0x10U
 
-/* Значение ослабления без D7: минимум громкости = 72, максимум = 0.
- * Шаговые функции только вычисляют новое значение; I2C не используют.
- * false означает границу/невалидный аргумент, значение не изменяется. */
-uint8_t aic3104_get_min_volume(void);
-uint8_t aic3104_get_max_volume(void);
-bool aic3104_volume_up(uint8_t *hardware);
-bool aic3104_volume_down(uint8_t *hardware);
+/* Конфигурация громкости. Один код ослабления = номинально 0,5 дБ.
+ * Все значения неотрицательные: код 10 соответствует -5 дБ.
+ * 0 ступеней ослабления = максимум, STEP_COUNT = минимум громкости.
+ * Коды 118..127 означают Mute и не входят в диапазон регулировки. */
+#define AIC3104_VOLUME_MAX_CODE        117U
+#ifndef AIC3104_VOLUME_STEP_CODE
+#define AIC3104_VOLUME_STEP_CODE       4U  /* 2 дБ */
+#endif
+#ifndef AIC3104_VOLUME_STEP_COUNT
+#define AIC3104_VOLUME_STEP_COUNT      15U
+#endif
+#ifndef AIC3104_VOLUME_FILE_BASE_CODE
+#define AIC3104_VOLUME_FILE_BASE_CODE  10U /* -5 дБ */
+#endif
+#ifndef AIC3104_VOLUME_BYPASS_BASE_CODE
+#define AIC3104_VOLUME_BYPASS_BASE_CODE 0U /* 0 дБ */
+#endif
+
+#if AIC3104_VOLUME_STEP_CODE < 1 || AIC3104_VOLUME_STEP_CODE > AIC3104_VOLUME_MAX_CODE || \
+    AIC3104_VOLUME_STEP_COUNT < 1 || AIC3104_VOLUME_STEP_COUNT > AIC3104_VOLUME_MAX_CODE
+#error "Invalid AIC3104 volume step/count"
+#endif
+#if AIC3104_VOLUME_FILE_BASE_CODE < 0 || AIC3104_VOLUME_FILE_BASE_CODE > AIC3104_VOLUME_MAX_CODE || \
+    AIC3104_VOLUME_BYPASS_BASE_CODE < 0 || AIC3104_VOLUME_BYPASS_BASE_CODE > AIC3104_VOLUME_MAX_CODE
+#error "Invalid AIC3104 volume base code"
+#endif
+#define AIC3104_VOLUME_FILE_MIN_CODE \
+    (AIC3104_VOLUME_FILE_BASE_CODE + AIC3104_VOLUME_STEP_CODE * AIC3104_VOLUME_STEP_COUNT)
+#define AIC3104_VOLUME_BYPASS_MIN_CODE \
+    (AIC3104_VOLUME_BYPASS_BASE_CODE + AIC3104_VOLUME_STEP_CODE * AIC3104_VOLUME_STEP_COUNT)
+#if AIC3104_VOLUME_FILE_MIN_CODE > AIC3104_VOLUME_MAX_CODE || \
+    AIC3104_VOLUME_BYPASS_MIN_CODE > AIC3104_VOLUME_MAX_CODE
+#error "AIC3104 volume range exceeds non-mute codes 0..117"
+#endif
+
+/* Преобразование логической ступени в код ослабления без D7.
+ * Некорректная ступень ограничивается минимумом громкости. */
+uint8_t aic3104_volume_code(bool file_playback, uint8_t attenuation_step);
+/* Шаговые функции работают с логической ступенью, I2C не используют.
+ * false: граница или неверный аргумент, значение не изменяется. */
+bool aic3104_volume_step_up(uint8_t *attenuation_step);
+bool aic3104_volume_step_down(uint8_t *attenuation_step);
+/* Применение готового аппаратного кода 0..117 (не логической ступени). */
 bool aic3104_apply_volume(uint8_t routes, uint8_t hardware);
 
 #endif

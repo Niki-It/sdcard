@@ -1278,8 +1278,12 @@ static bool start_record(source_t source, int button)
 }
 static void invalidate_record(void)
 {
+
+#if PHRASE_VOLUME_POLICY == 1
     app.record_invalid = true;
     printf("RECORD: invalid\r\n");
+#endif
+
 }
 static void end_record(bool invalid)
 {

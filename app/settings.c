@@ -10,12 +10,12 @@
 /* Значения по умолчанию соответствуют предоставленному settings.ini. */
 static const settings_t defaults =
 {
-    .alarm_volume = 110U,
-    .fire_volume = 108U,
+    .alarm_volume = 100U,
+    .fire_volume = 100U,
     .linein_volume = 0U,
-    .receive_time = 0U,
-    .alarm_file = "/frase1.wav",
-    .fire_file = "/frase2.wav"
+    .receive_time = 1000U,
+    .alarm_file = "/alarm.mp3",
+    .fire_file = "/fire.mp3"
 };
 
 typedef enum

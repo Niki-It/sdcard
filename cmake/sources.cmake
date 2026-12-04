@@ -23,6 +23,7 @@ set(SOURCES
     "app/sdio/sdio.c"
     "app/sdio/sdio_ll.c"
     "app/sdio/sdio_ll_dma.c"
+    "app/settings.c"
     "app/storage/diskio.c"
     "app/storage/fatfs_time.c"
     "app/storage/fs.c"

@@ -1,4 +1,5 @@
 #include "main.h"
+#include "settings.h"
 #include "string.h"
 
 /* Настройка громкости */
@@ -19,8 +20,8 @@
 #define ALERT_FILENAME              "alarm.mp3"
 #define ACHTUNG_FILENAME            "fire.mp3"
 
-#define RECEIVE_TIMEOUT_MS          1000U
-#define UNLOCK_RECORD_TIMEOUT_MS    4000U
+#define RECEIVE_TIMEOUT_MS          3000U
+#define UNLOCK_RECORD_TIMEOUT_MS    15000U
 #define RECORD_1_FILENAME           "frase1.wav"
 #define RECORD_2_FILENAME           "frase2.wav"
 #define PHRASE_1_FILENAME           RECORD_1_FILENAME
@@ -259,6 +260,7 @@ static pin_debounce_t debounced_pins[DEBOUNCE_INPUT_COUNT] = {
 volatile uint32_t uptime_ms = 0;
 
 static app_runtime_t app;
+static settings_t settings;
 sd_card_info_t card_info;
 
 static void process_state_event(app_event_t event, source_t source, int button);
@@ -293,6 +295,7 @@ int main(void)
     IWDG_Init();
     periph_init();
     fs_unit(true);
+    settings = settings_read();
     record_recover_files();
     tusb_init();
     printf("Firmware started v1.0\n");

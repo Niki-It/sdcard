@@ -2344,7 +2344,7 @@ static void update_remote_indication(source_t source, uint8_t *previous)
     for (app_mode_t mode = GGS1; mode <= APB2; ++mode)
     {
         if (mode_visible_on(mode, source))
-            set_indication(indication, transmission_led_for_mode(mode), INDICATION_ON);
+            set_indication(indication, transmission_led_for_mode(mode) | LED_MICRO, INDICATION_ON);
     }
     if (mode_visible_on(ANNOUNCE, source))
         set_indication(indication, announce_led_mask(app.announce_button,
@@ -2357,7 +2357,10 @@ static void update_remote_indication(source_t source, uint8_t *previous)
     if (app.unlock_record)
         set_indication(indication, LED_F1 | LED_F2, INDICATION_RECORD_UNLOCK);
     if (mode_visible_on(RECORD, source))
+    {
         set_indication(indication, app.record_button == B_F1 ? LED_F1 : LED_F2, INDICATION_RECORD);
+        set_indication(indication, LED_MICRO, INDICATION_ON);
+    }
 
     // Тревога перекрывает всю индикацию на обоих пультах.
     if (mode_is_active(ACHTUNG))

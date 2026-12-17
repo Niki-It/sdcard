@@ -96,6 +96,23 @@ typedef enum
     MODE_COUNT
 } app_mode_t;
 
+/* Выбранный режим общий для двух пультов. Бит RECEIVE в active_modes
+ * показывает, открыт ли сейчас аудиотракт. */
+typedef enum
+{
+    RECEIVE_AUTO = 0,
+    RECEIVE_FORCED_ON,
+    RECEIVE_FORCED_OFF
+} receive_mode_t;
+
+/* Удержание отслеживается на каждом пульте до отпускания ПРМ. */
+typedef enum
+{
+    PRM_IDLE = 0,
+    PRM_HELD_ALONE,
+    PRM_HELD_IN_COMBO
+} prm_hold_t;
+
 typedef enum
 {
     VOLUME_RECEIVE = 0, VOLUME_GGS1, VOLUME_GGS2, VOLUME_APB1,
@@ -177,7 +194,9 @@ typedef struct
     bool last_achtung;
     bool last_trk;
     // режим receive
-    bool auto_receive;
+    receive_mode_t receive_mode;
+    prm_hold_t prm_hold[2];
+    bool receive_start_failed;
     uint32_t receive_timeout_started_ms;
     // режим announce
     bool auto_announce_1;
@@ -276,6 +295,7 @@ static void app_runtime_init(void)
     app.active_modes = INITIAL_ACTIVE_MODES;
     app.last_achtung = ACHTUNG_INITIAL_LEVEL;
     app.last_trk = TRK_INITIAL_LEVEL;
+    app.receive_mode = RECEIVE_AUTO;
     app.announce_button = NO_BUTTON;
     app.record_button = NO_BUTTON;
     app.phrase_output = NO_OUTPUT;
@@ -656,30 +676,29 @@ static void end_achtung(void)
     playback_end_mode(ACHTUNG, ACHTUNG_CHANNELS);
 }
 
-static void start_auto_receive(void)
+static bool receive_requested(void)
 {
-    app.auto_receive = true;
-    printf("AUTO_RECEIVE: on\r\n");
+    return app.receive_mode == RECEIVE_FORCED_ON ||
+           (app.receive_mode == RECEIVE_AUTO && !app.last_trk);
 }
-static void end_auto_receive(void)
-{
-    app.auto_receive = false;
-    printf("AUTO_RECEIVE: off\r\n");
-}
-static void start_receive(source_t source, bool is_holding)
+
+static void start_receive(void)
 {
     mute_oper();
     /* Third physical input: X2 (X0/X1 are the two remotes). */
     switch_mux(SIG_TRK);
     if (!aic3104_line1lp_right_lop_bypass(app.volume[VOLUME_RECEIVE]))
     {
+        /* Повторяем настройку только по новой команде или сигналу TRK. */
+        app.receive_start_failed = true;
         printf("RECEIVE: codec setup failed\r\n");
         return;
     }
-    app.receive_timeout_started_ms = uptime_ms;
-    activate_mode(RECEIVE, source, is_holding);
+    /* Источник звука — TRK. Тракт общий для обоих пультов. */
+    activate_mode(RECEIVE, OUTSOURCE, false);
     unmute_oper();
 }
+
 static void end_receive(void)
 {
     mute_oper();
@@ -687,6 +706,7 @@ static void end_receive(void)
     deactivate_mode(RECEIVE);
     app.receive_timeout_started_ms = 0U;
 }
+
 static volume_target_t transmission_volume_target(app_mode_t mode)
 {
     switch (mode)
@@ -1431,7 +1451,6 @@ static handler_responce_t process_achtung(void)
                             app.volume[VOLUME_ACHTUNG]);
 }
 
-static handler_responce_t process_receive(void) { return HANDLER_PROCESSING; }
 static handler_responce_t process_record(void)
 {
     FRESULT result = wav_recording_task();
@@ -1443,17 +1462,6 @@ static handler_responce_t process_record(void)
     }
 
     return HANDLER_PROCESSING;
-}
-static handler_responce_t process_auto_receive(void)
-{
-    uint32_t now = uptime_ms;
-    if (!app.last_trk)
-    {
-        app.receive_timeout_started_ms = now;
-        return HANDLER_PROCESSING;
-    }
-    return interval_expired(now, app.receive_timeout_started_ms, (uint32_t)settings.receive_time * 1000U)
-           ? HANDLER_FINISHED : HANDLER_PROCESSING;
 }
 static handler_responce_t process_announce(void)
 {
@@ -1560,6 +1568,39 @@ static handler_responce_t process_auto_announce(void)
     return HANDLER_PROCESSING;
 }
 
+/* NO_EVENT возвращает в AUTO только после отдельного удержания ПРМ
+ * на том же пульте. ПРМ вместе с +/− меняет только громкость. */
+static void process_prm_combo(FlushContext context)
+{
+    if (!remote_source(context.source)) return;
+    prm_hold_t *hold = &app.prm_hold[context.source == REMOTE_1 ? 0 : 1];
+
+    if (context_has(context, B_PRM, LONG_EVENT))
+    {
+        /* Повторный LONG_EVENT после отпускания +/− всё ещё часть комбинации. */
+        if (context.count > 1U) *hold = PRM_HELD_IN_COMBO;
+        else if (*hold == PRM_IDLE) *hold = PRM_HELD_ALONE;
+    }
+    else if (context_has(context, B_PRM, NO_EVENT))
+    {
+        if (*hold == PRM_HELD_ALONE)
+            process_state_event(RECEIVE_SET_AUTO, context.source, NO_BUTTON);
+        *hold = PRM_IDLE;
+    }
+    else if (context_has(context, B_PRM, SHORT_EVENT))
+    {
+        *hold = PRM_IDLE;
+        if (context.count == 1U)
+            process_state_event(RECEIVE_SET_FORCED_ON, context.source, NO_BUTTON);
+    }
+    else if (context_has(context, B_PRM, DOUBLE_SHORT))
+    {
+        *hold = PRM_IDLE;
+        if (context.count == 1U)
+            process_state_event(RECEIVE_SET_FORCED_OFF, context.source, NO_BUTTON);
+    }
+}
+
 /* Преобразование комбинаций не проверяет состояние машины.
  * Каждое правило — независимый if с полным условием. */
 void flush_combo(FlushContext context)
@@ -1581,20 +1622,7 @@ void flush_combo(FlushContext context)
     if (context_has(context, B_ALERT, SHORT_EVENT) || context_has(context, B_ALERT, DOUBLE_SHORT) || context_has(context, B_ALERT, LONG_EVENT))
         process_state_event(ALERT_TOGGLE, context.source, NO_BUTTON);
 
-    if (context.count == 1U &&
-        context_has(context, B_PRM, DOUBLE_SHORT))
-        process_state_event(AUTO_RECEIVE_TOGGLE, context.source, NO_BUTTON);
-
-    if (context.count == 1U &&
-        context_has(context, B_PRM, SHORT_EVENT))
-        process_state_event(RECEIVE_TOGGLE, context.source, NO_BUTTON);
-
-    if (context.count == 1U &&
-        context_has(context, B_PRM, LONG_EVENT))
-        process_state_event(RECEIVE_HOLD, context.source, NO_BUTTON);
-
-    if (context_has(context, B_PRM, NO_EVENT))
-        process_state_event(RECEIVE_RELEASE, context.source, NO_BUTTON);
+    process_prm_combo(context);
 
     if (context.count == 1U &&
         context_has(context, B_F1, DOUBLE_SHORT))
@@ -1796,7 +1824,7 @@ void flush_combo(FlushContext context)
 }
 
 /* Входы/выходы разрешает только этот диспетчер.
- * Очередей запросов и восстановления вытесненных режимов нет. */
+ * Выбор ПРМ сохраняется, пока тракт занят более приоритетным режимом. */
 static void process_state_event(app_event_t event, source_t source, int button)
 {
     /* Комбинации обрабатываются раньше process_state_logic(). Не позволяем
@@ -1864,63 +1892,50 @@ static void process_state_event(app_event_t event, source_t source, int button)
             if (source == OUTSOURCE && mode_is_active(ACHTUNG)) end_achtung();
             break;
 
-        case AUTO_RECEIVE_TOGGLE:
-            if (!mode_is_active(ALERT) && !mode_is_active(ACHTUNG))
-            {
-                if (app.auto_receive)
-                {
-                    if (mode_is_active(RECEIVE) && app.modes[RECEIVE].source == OUTSOURCE)
-                        end_receive();
-                    end_auto_receive();
-                }
-                else start_auto_receive();
-            }
+        case RECEIVE_SET_FORCED_ON:
+        case RECEIVE_SET_FORCED_OFF:
+        case RECEIVE_SET_AUTO:
+        {
+            if (!remote_source(source) || mode_is_active(ALERT) || mode_is_active(ACHTUNG)) return;
+            receive_mode_t next = RECEIVE_AUTO;
+            if (event == RECEIVE_SET_FORCED_ON) next = RECEIVE_FORCED_ON;
+            if (event == RECEIVE_SET_FORCED_OFF) next = RECEIVE_FORCED_OFF;
+
+            /* Повторный выбор AUTO сохраняет уже идущую задержку выключения. */
+            if (next == app.receive_mode && !app.receive_start_failed) return;
+            app.receive_mode = next;
+            app.receive_start_failed = false;
+            app.receive_timeout_started_ms = 0U;
+            if (mode_is_active(RECEIVE) && !receive_requested()) end_receive();
             break;
+        }
 
         case TRK_PRESSED:
-            if (source != OUTSOURCE || !app.auto_receive || mode_is_active(RECEIVE)) return;
-            for (app_mode_t mode = ALERT; mode < MODE_COUNT; ++mode)
-                if (mode_is_active(mode) && mode != RECORD && !modes_are_compatible(RECEIVE, mode))
-                    return;
-            if (mode_is_active(PHRASE) && app.phrase_channel == CHANNEL_PRM) end_phrase();
-            if (mode_is_active(RECORD)) end_record(true);
-            start_receive(OUTSOURCE, false);
+            if (source == OUTSOURCE && app.receive_mode == RECEIVE_AUTO)
+                app.receive_start_failed = false;
             break;
 
         case TRK_RELEASED:
             /* Начало реального интервала — подтверждённый фронт TRK,
              * а не последний вызов периодического обработчика. */
-            if (source == OUTSOURCE && mode_is_active(RECEIVE) &&
-                app.modes[RECEIVE].source == OUTSOURCE)
+            if (source == OUTSOURCE && app.receive_mode == RECEIVE_AUTO && mode_is_active(RECEIVE))
                 app.receive_timeout_started_ms = uptime_ms;
             break;
 
-        case RECEIVE_TOGGLE:
-        case RECEIVE_HOLD:
-            if (!remote_source(source)) return;
-            if (mode_is_active(RECEIVE))
-            {
-                if (event == RECEIVE_TOGGLE && !app.modes[RECEIVE].is_holding) end_receive();
-                return;
-            }
+        case RECEIVE_START:
+            if (source != OUTSOURCE || !receive_requested() || mode_is_active(RECEIVE) ||
+                app.receive_start_failed) return;
             for (app_mode_t mode = ALERT; mode < MODE_COUNT; ++mode)
                 if (mode_is_active(mode) && mode != RECORD && !modes_are_compatible(RECEIVE, mode))
                     return;
             if (mode_is_active(PHRASE) && app.phrase_channel == CHANNEL_PRM) end_phrase();
             if (mode_is_active(RECORD)) end_record(true);
-            start_receive(source, event == RECEIVE_HOLD);
-            break;
-
-        case RECEIVE_RELEASE:
-            if (!remote_source(source) || !mode_is_active(RECEIVE)) return;
-            if (app.modes[RECEIVE].source == OUTSOURCE ||
-                (app.modes[RECEIVE].is_holding && app.modes[RECEIVE].source == source))
-                end_receive();
+            start_receive();
             break;
 
         case RECEIVE_FINISHED:
-            if (source == OUTSOURCE && mode_is_active(RECEIVE) &&
-                app.modes[RECEIVE].source == OUTSOURCE) end_receive();
+            if (source == OUTSOURCE && app.receive_mode == RECEIVE_AUTO &&
+                app.last_trk && mode_is_active(RECEIVE)) end_receive();
             break;
 
         case GGS1_HOLD:
@@ -2139,7 +2154,11 @@ static void process_state_event(app_event_t event, source_t source, int button)
                 case B_GGS2: mode = GGS2; target = VOLUME_GGS2; break;
                 case B_APB: mode = APB1; target = VOLUME_APB1; break;
                 case B_PRD: mode = APB2; target = VOLUME_APB2; break;
-                case B_PRM: mode = RECEIVE; target = VOLUME_RECEIVE; break;
+                case B_PRM:
+                    /* Удержание уже проверено в комбинации ПРМ с +/−. */
+                    if (mode_is_active(RECEIVE))
+                        change_volume(VOLUME_RECEIVE, event == VOLUME_UP, source);
+                    return;
                 case B_F1:
                 case B_F2:
                     if (mode_is_active(RECORD))
@@ -2178,15 +2197,13 @@ static void process_state_logic(void)
 {
     if (mode_is_active(ALERT) && process_alert() == HANDLER_ERROR) end_alert();
     if (mode_is_active(ACHTUNG) && process_achtung() == HANDLER_ERROR) end_achtung();
-    if (mode_is_active(RECEIVE))
-    {
-        if (app.modes[RECEIVE].source == OUTSOURCE)
-        {
-            if (process_auto_receive() == HANDLER_FINISHED)
-                process_state_event(RECEIVE_FINISHED, OUTSOURCE, NO_BUTTON);
-        }
-        else process_receive();
-    }
+    /* Проверяем уровень TRK и после возврата в AUTO, и после освобождения тракта. */
+    if (!mode_is_active(RECEIVE) && receive_requested() && !app.receive_start_failed)
+        process_state_event(RECEIVE_START, OUTSOURCE, NO_BUTTON);
+    else if (mode_is_active(RECEIVE) && app.receive_mode == RECEIVE_AUTO && app.last_trk &&
+             interval_expired(uptime_ms, app.receive_timeout_started_ms,
+                              (uint32_t)settings.receive_time * 1000U))
+        process_state_event(RECEIVE_FINISHED, OUTSOURCE, NO_BUTTON);
     if (mode_is_active(ANNOUNCE))
     {
         if (app.modes[ANNOUNCE].source == OUTSOURCE)
@@ -2293,7 +2310,8 @@ typedef enum
 {
     INDICATION_OFF,
     INDICATION_ON,
-    INDICATION_AUTO_RECEIVE,
+    INDICATION_RECEIVE_FORCED_ON,
+    INDICATION_RECEIVE_FORCED_OFF,
     INDICATION_AUTO_ANNOUNCE,
     INDICATION_RECORD_UNLOCK,
     INDICATION_RECORD,
@@ -2303,7 +2321,9 @@ typedef enum
 
 static const uint16_t indication_period_ms[] =
 {
-    [INDICATION_AUTO_RECEIVE] = 500U,
+    /* Интервал между переключениями светодиода ПРМ. */
+    [INDICATION_RECEIVE_FORCED_ON] = 500U,
+    [INDICATION_RECEIVE_FORCED_OFF] = 150U,
     [INDICATION_AUTO_ANNOUNCE] = 300U,
     [INDICATION_RECORD_UNLOCK] = 150U,
     [INDICATION_RECORD] = 100U,
@@ -2331,16 +2351,12 @@ static void update_remote_indication(source_t source, uint8_t *previous)
     uint8_t indication[LED_COUNT] = {INDICATION_OFF};
 
     // Общие настройки действуют на обоих пультах.
-    if (app.auto_receive)
-        set_indication(indication, LED_PRM, INDICATION_AUTO_RECEIVE);
     if (app.auto_announce_1)
         set_indication(indication, LED_F1, INDICATION_AUTO_ANNOUNCE);
     if (app.auto_announce_2)
         set_indication(indication, LED_F2, INDICATION_AUTO_ANNOUNCE);
 
     // Ручные режимы отображаются только у владельца, автоматические — у обоих.
-    if (mode_visible_on(RECEIVE, source))
-        set_indication(indication, LED_PRM, INDICATION_ON);
     for (app_mode_t mode = GGS1; mode <= APB2; ++mode)
     {
         if (mode_visible_on(mode, source))
@@ -2352,6 +2368,14 @@ static void update_remote_indication(source_t source, uint8_t *previous)
     if (mode_visible_on(PHRASE, source))
         set_indication(indication, phrase_led_mask(app.phrase_number,
                                                   (app_mode_t)app.phrase_output), INDICATION_ON);
+
+    /* ПРМ общий для обоих пультов. В AUTO свет горит до конца тайм-аута. */
+    if (app.receive_mode == RECEIVE_FORCED_ON)
+        set_indication(indication, LED_PRM, INDICATION_RECEIVE_FORCED_ON);
+    else if (app.receive_mode == RECEIVE_FORCED_OFF)
+        set_indication(indication, LED_PRM, INDICATION_RECEIVE_FORCED_OFF);
+    else if (mode_is_active(RECEIVE))
+        set_indication(indication, LED_PRM, INDICATION_ON);
 
     // Разрешение записи общее, сама запись имеет владельца.
     if (app.unlock_record)

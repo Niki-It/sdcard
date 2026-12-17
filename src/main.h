@@ -54,10 +54,12 @@ typedef enum
     ACHTUNG_RELEASED,
     TRK_PRESSED,
     TRK_RELEASED,
-    AUTO_RECEIVE_TOGGLE,
-    RECEIVE_TOGGLE,
-    RECEIVE_HOLD,
-    RECEIVE_RELEASE,
+    /* Выбор режима ПРМ. */
+    RECEIVE_SET_FORCED_OFF,
+    RECEIVE_SET_FORCED_ON,
+    RECEIVE_SET_AUTO,
+    /* Включение тракта и завершение по тайм-ауту. */
+    RECEIVE_START,
     RECEIVE_FINISHED,
     GGS1_HOLD,
     GGS2_HOLD,

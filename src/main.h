@@ -98,8 +98,6 @@ typedef enum
     VOLUME_DOWN
 } app_event_t;
 
-extern void diskio_set_sd_card(sd_card_info_t *info);
-
 
 /* ============================================================================
  * Прототипы функций

@@ -17,7 +17,7 @@ typedef struct
 } settings_t;
 
 /* Все параметры из INI или вся структура по умолчанию.
- * FatFs должен быть смонтирован. */
+ * Если SD недоступна, возвращаются настройки по умолчанию без вызовов FatFs. */
 settings_t settings_read(void);
 
 #endif

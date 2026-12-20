@@ -5,11 +5,22 @@
 #include "stdio.h"
 
 #include "tusb.h"
+#include "fs.h"
 #include <sdio/sdio.h>
 
 extern sd_card_info_t card_info;
 static volatile bool ejected = false;
 #define MSC_SECTOR_SIZE 512U
+
+static bool msc_ready(uint8_t lun)
+{
+    if (ejected || !sd_is_available())
+    {
+        tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x3A, 0x00);
+        return false;
+    }
+    return true;
+}
 
 static bool msc_range_valid
 (
@@ -43,6 +54,8 @@ int32_t tud_msc_read10_cb(
     uint8_t *dst = buffer;
     uint32_t remaining = bufsize;
 
+    if (!msc_ready(lun)) return -1;
+
     if (buffer == NULL || bufsize == 0 ||
         card_info.block_size != MSC_SECTOR_SIZE ||
         !msc_range_valid(lba, offset, bufsize)) {
@@ -63,6 +76,7 @@ int32_t tud_msc_read10_cb(
 
         if (sd_read_blocks(&card_info, lba,
                            sector_buf, 1) != SD_OK) {
+            sd_mark_unavailable();
             tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x11, 0x00);
             return -1;
         }
@@ -83,6 +97,7 @@ int32_t tud_msc_read10_cb(
     if (full_blocks > 0) {
         if (sd_read_blocks(&card_info, lba,
                            dst, full_blocks) != SD_OK) {
+            sd_mark_unavailable();
             tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x11, 0x00);
             return -1;
         }
@@ -100,6 +115,7 @@ int32_t tud_msc_read10_cb(
     if (remaining > 0) {
         if (sd_read_blocks(&card_info, lba,
                            sector_buf, 1) != SD_OK) {
+            sd_mark_unavailable();
             tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x11, 0x00);
             return -1;
         }
@@ -122,6 +138,8 @@ int32_t tud_msc_write10_cb(
     const uint8_t *src = buffer;
     uint32_t remaining = bufsize;
 
+    if (!msc_ready(lun)) return -1;
+
     if (buffer == NULL || bufsize == 0 ||
         card_info.block_size != MSC_SECTOR_SIZE ||
         !msc_range_valid(lba, offset, bufsize)) {
@@ -142,6 +160,7 @@ int32_t tud_msc_write10_cb(
 
         if (sd_read_blocks(&card_info, lba,
                            sector_buf, 1) != SD_OK) {
+            sd_mark_unavailable();
             tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x11, 0x00);
             return -1;
         }
@@ -150,6 +169,7 @@ int32_t tud_msc_write10_cb(
 
         if (sd_write_blocks(&card_info, lba,
                             sector_buf, 1) != SD_OK) {
+            sd_mark_unavailable();
             tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x0C, 0x02);
             return -1;
         }
@@ -168,6 +188,7 @@ int32_t tud_msc_write10_cb(
     if (full_blocks > 0) {
         if (sd_write_blocks(&card_info, lba,
                             src, full_blocks) != SD_OK) {
+            sd_mark_unavailable();
             tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x0C, 0x02);
             return -1;
         }
@@ -185,6 +206,7 @@ int32_t tud_msc_write10_cb(
     if (remaining > 0) {
         if (sd_read_blocks(&card_info, lba,
                            sector_buf, 1) != SD_OK) {
+            sd_mark_unavailable();
             tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x11, 0x00);
             return -1;
         }
@@ -193,6 +215,7 @@ int32_t tud_msc_write10_cb(
 
         if (sd_write_blocks(&card_info, lba,
                             sector_buf, 1) != SD_OK) {
+            sd_mark_unavailable();
             tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x0C, 0x02);
             return -1;
         }
@@ -206,7 +229,12 @@ void tud_msc_capacity_cb(
     uint32_t *block_count,
     uint16_t *block_size)
 {
-    (void)lun;
+    if (!msc_ready(lun))
+    {
+        *block_count = 0U;
+        *block_size = 0U;
+        return;
+    }
 
     *block_count = card_info.block_count;
     *block_size = card_info.block_size;
@@ -236,8 +264,7 @@ void tud_msc_inquiry_cb
 
 bool tud_msc_is_writable_cb(uint8_t lun)
 {
-    (void)lun;
-    return true;
+    return msc_ready(lun);
 }
 
 int32_t tud_msc_scsi_cb
@@ -288,15 +315,7 @@ void tud_umount_cb(void)
 
 bool tud_msc_test_unit_ready_cb(uint8_t lun)
 {
-    //printf("MSC TEST UNIT READY\r\n");
-
-    if (ejected)
-    {
-        tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x3A, 0x00);
-        return false;
-    }
-
-    return true;
+    return msc_ready(lun);
 }
 
 void tud_suspend_cb(bool remote_wakeup_en)

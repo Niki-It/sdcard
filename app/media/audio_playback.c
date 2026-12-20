@@ -1,4 +1,5 @@
 #include "audio_playback.h"
+#include "storage/fs.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -186,13 +187,19 @@ static FRESULT finish_playback(
         playback.decoder_active = false;
     }
 
+    /* Декодеры передают FR_DISK_ERR от FatFs. FR_NOT_READY возможен и у I2S. */
+    if (result == FR_DISK_ERR && sd_is_available())
+        sd_mark_unavailable();
+
     if (playback.file_open)
     {
-        FRESULT close_result = f_close(&playback.file);
+        FRESULT close_result = sd_is_available()
+            ? fs_check_result(f_close(&playback.file)) : FR_NOT_READY;
 
-        if (close_result == FR_OK)
+        if (close_result == FR_OK || !sd_is_available())
         {
             playback.file_open = false;
+            playback.file.obj.fs = NULL;
         }
 
         if (result == FR_OK)
@@ -370,6 +377,8 @@ static FRESULT start_output(bool end)
 
 FRESULT audio_playback_start(const TCHAR *filename)
 {
+    if (!sd_is_available()) return FR_NOT_READY;
+
     if (audio_playback_is_active() ||
         playback.file_open ||
         playback.owns_i2s ||
@@ -411,11 +420,11 @@ FRESULT audio_playback_start(const TCHAR *filename)
 
     reset_reservation();
 
-    FRESULT result = f_open(
+    FRESULT result = fs_check_result(f_open(
         &playback.file,
         filename,
         FA_READ
-    );
+    ));
 
     if (result != FR_OK)
     {
@@ -492,6 +501,9 @@ FRESULT audio_playback_task(void)
     {
         return FR_OK;
     }
+
+    if (!sd_is_available())
+        return finish_playback(FR_NOT_READY, AUDIO_PLAYBACK_ERROR);
 
     if (i2s_tx_has_error())
     {

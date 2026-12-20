@@ -1,6 +1,6 @@
 #include "announce.h"
 #include <stdio.h>
-#include "ff.h"
+#include "storage/fs.h"
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
@@ -27,7 +27,7 @@ audio_file_t next_announce(
         return file;
     }
 
-    if (number == 1) {
+    if (sd_is_available() && number == 1) {
         file.result = true;
         file.delay = 0;
         snprintf(file.pathfile, sizeof(file.pathfile),
@@ -144,7 +144,7 @@ static audio_file_t find_audio_file(const char *folder, uint8_t number)
 {
     audio_file_t result = {0};
 
-    if(number > 99)
+    if (!sd_is_available() || number > 99)
     {
         return result;
     }
@@ -152,7 +152,7 @@ static audio_file_t find_audio_file(const char *folder, uint8_t number)
     DIR dir;
     FILINFO info;
 
-    FRESULT res = f_opendir(&dir, folder);
+    FRESULT res = fs_check_result(f_opendir(&dir, folder));
 
     if (res != FR_OK)
     {
@@ -161,7 +161,7 @@ static audio_file_t find_audio_file(const char *folder, uint8_t number)
 
     while (1)
     {
-        res = f_readdir(&dir, &info);
+        res = fs_check_result(f_readdir(&dir, &info));
 
         if (res != FR_OK || info.fname[0] == '\0')
         {
@@ -197,7 +197,7 @@ static audio_file_t find_audio_file(const char *folder, uint8_t number)
 
         result.delay = delay;
 
-        if (f_closedir(&dir) == FR_OK)
+        if (fs_check_result(f_closedir(&dir)) == FR_OK)
         {
             result.result = true;
         }
@@ -205,7 +205,8 @@ static audio_file_t find_audio_file(const char *folder, uint8_t number)
         return result;
     }
 
-    f_closedir(&dir);
+    if (sd_is_available())
+        fs_check_result(f_closedir(&dir));
 
     return result;
 }
@@ -242,7 +243,7 @@ bool announce_sequence_next(announce_sequence_t *sequence, audio_file_t *file)
 
     uint8_t attempts = sequence->folder == ANNOUNCE_FOLDER_BOTH ? 5U : 2U;
 
-    for (uint8_t attempt = 0U; attempt < attempts; ++attempt)
+    for (uint8_t attempt = 0U; attempt < attempts && sd_is_available(); ++attempt)
     {
         uint8_t index = sequence->current_folder;
         uint8_t number = sequence->next_number[index];

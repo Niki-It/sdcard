@@ -57,8 +57,13 @@ MEMORY
 {
 RAM (xrw)      : ORIGIN = 0x20000000, LENGTH = 128K
 CCMRAM (xrw)      : ORIGIN = 0x10000000, LENGTH = 64K
-FLASH (rx)      : ORIGIN = 0x8000000, LENGTH = 1024K
+/* Sector 11 is reserved exclusively for eeprom.c, outside the load image. */
+FLASH (rx)      : ORIGIN = 0x08000000, LENGTH = 896K
 }
+
+__eeprom_start__ = ORIGIN(FLASH) + LENGTH(FLASH);
+__eeprom_end__ = 0x08100000;
+ASSERT(__eeprom_start__ == 0x080E0000, "Invalid EEPROM sector 11 boundary")
 
 /* Highest address of the user mode stack */
 _estack = ORIGIN(RAM) + LENGTH(RAM);    /* end of RAM */

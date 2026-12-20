@@ -1,4 +1,5 @@
 #include "wav_encoder.h"
+#include "storage/fs.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -111,7 +112,7 @@ static FRESULT write_exact(const void *buffer, UINT bytes)
     UINT written = 0;
 
     FRESULT result =
-        f_write(&wav_file, buffer, bytes, &written);
+        fs_check_result(f_write(&wav_file, buffer, bytes, &written));
 
     if (result != FR_OK)
     {
@@ -151,10 +152,10 @@ static FRESULT finish_header(void)
 {
     const uint32_t riff_size = data_size + 36U;
 
-    FRESULT result = f_lseek(
+    FRESULT result = fs_check_result(f_lseek(
         &wav_file,
         (FSIZE_t)offsetof(wav_header_t, file_size)
-    );
+    ));
 
     if (result != FR_OK)
     {
@@ -168,10 +169,10 @@ static FRESULT finish_header(void)
         return result;
     }
 
-    result = f_lseek(
+    result = fs_check_result(f_lseek(
         &wav_file,
         (FSIZE_t)offsetof(wav_header_t, data_size)
-    );
+    ));
 
     if (result != FR_OK)
     {
@@ -201,12 +202,12 @@ static FRESULT write_block(void)
     wav_write_started_cycles = start;
     wav_write_active = 1;
 
-    FRESULT result = f_write(
+    FRESULT result = fs_check_result(f_write(
         &wav_file,
         write_buffer,
         WAV_RING_BLOCK_BYTES,
         &written
-    );
+    ));
 
     uint32_t elapsed_cycles = perf_counter_elapsed(start);
 
@@ -246,8 +247,24 @@ static FRESULT write_block(void)
 }
 
 
+static FRESULT close_recording_file(void)
+{
+    FRESULT result = sd_is_available()
+        ? fs_check_result(f_close(&wav_file)) : FR_NOT_READY;
+
+    /* После потери тома дескриптор уже нельзя закрыть повторно. */
+    if (result == FR_OK || !sd_is_available())
+    {
+        file_open = false;
+        wav_file.obj.fs = NULL;
+    }
+    return result;
+}
+
 FRESULT wav_recording_start(const TCHAR *filename)
 {
+    if (!sd_is_available()) return FR_NOT_READY;
+
     if (file_open || i2s_is_busy())
     {
         return FR_DENIED;
@@ -265,11 +282,11 @@ FRESULT wav_recording_start(const TCHAR *filename)
         return FR_INVALID_PARAMETER;
     }
 
-    FRESULT result = f_open(
+    FRESULT result = fs_check_result(f_open(
         &wav_file,
         filename,
         FA_WRITE | FA_CREATE_ALWAYS
-    );
+    ));
 
     if (result != FR_OK)
     {
@@ -286,19 +303,14 @@ FRESULT wav_recording_start(const TCHAR *filename)
 
     if (result == FR_OK)
     {
-        result = f_sync(&wav_file);
+        result = fs_check_result(f_sync(&wav_file));
     }
 
     if (result != FR_OK)
     {
         recording_error = result;
 
-        FRESULT close_result = f_close(&wav_file);
-
-        if (close_result == FR_OK)
-        {
-            file_open = false;
-        }
+        close_recording_file();
 
         return result;
     }
@@ -312,12 +324,7 @@ FRESULT wav_recording_start(const TCHAR *filename)
 
         recording_error = FR_NOT_READY;
 
-        FRESULT close_result = f_close(&wav_file);
-
-        if (close_result == FR_OK)
-        {
-            file_open = false;
-        }
+        close_recording_file();
 
         return recording_error;
     }
@@ -331,6 +338,12 @@ FRESULT wav_recording_task(void)
     if (!file_open)
     {
         return FR_NOT_READY;
+    }
+
+    if (!sd_is_available())
+    {
+        i2s_stop();
+        recording_error = FR_NOT_READY;
     }
 
     if (recording_error != FR_OK)
@@ -377,6 +390,8 @@ FRESULT wav_recording_end(void)
         return FR_NOT_READY;
     }
 
+    if (!sd_is_available()) return wav_recording_abort();
+
     i2s_stop();
 
     bool rx_failed = i2s_rx_has_error();
@@ -395,18 +410,18 @@ FRESULT wav_recording_end(void)
     }
 
     // После неполной записи оставляем только полные PCM-кадры.
-    if (data_size % WAV_BLOCK_ALIGN != 0U)
+    if (sd_is_available() && data_size % WAV_BLOCK_ALIGN != 0U)
     {
         data_size -= data_size % WAV_BLOCK_ALIGN;
 
-        FRESULT trim_result = f_lseek(
+        FRESULT trim_result = fs_check_result(f_lseek(
             &wav_file,
             (FSIZE_t)sizeof(wav_header_t) + data_size
-        );
+        ));
 
         if (trim_result == FR_OK)
         {
-            trim_result = f_truncate(&wav_file);
+            trim_result = fs_check_result(f_truncate(&wav_file));
         }
 
         if (result == FR_OK)
@@ -415,25 +430,21 @@ FRESULT wav_recording_end(void)
         }
     }
 
-    FRESULT header_result = finish_header();
+    FRESULT header_result = sd_is_available() ? finish_header() : FR_NOT_READY;
 
     if (result == FR_OK)
     {
         result = header_result;
     }
 
-    FRESULT close_result = f_close(&wav_file);
+    FRESULT close_result = close_recording_file();
 
     if (result == FR_OK)
     {
         result = close_result;
     }
 
-    if (close_result == FR_OK)
-    {
-        file_open = false;
-    }
-    else
+    if (file_open)
     {
         // При повторной попытке закрытия очередь не пишем заново.
         recording_error = result;
@@ -451,13 +462,9 @@ FRESULT wav_recording_abort(void)
 
     i2s_stop();
 
-    FRESULT result = f_close(&wav_file);
+    FRESULT result = close_recording_file();
 
-    if (result == FR_OK)
-    {
-        file_open = false;
-    }
-    else
+    if (result != FR_OK)
     {
         recording_error = result;
     }

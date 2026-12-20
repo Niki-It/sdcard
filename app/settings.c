@@ -7,13 +7,13 @@
 #define SETTINGS_LINE_SIZE      128U
 #define SETTINGS_MAX_FILE_SIZE  4096U
 
-/* Значения по умолчанию соответствуют предоставленному settings.ini. */
+/* Резервные настройки при недоступном или некорректном settings.ini. */
 static const settings_t defaults =
 {
     .alarm_volume = 100U,
     .fire_volume = 100U,
     .linein_volume = 0U,
-    .receive_time = 1000U,
+    .receive_time = 1U, /* секунды */
     .alarm_file = "/alarm.mp3",
     .fire_file = "/fire.mp3"
 };
@@ -165,7 +165,8 @@ static bool parse_line(char *line, section_t *section, settings_t *cfg,
 settings_t settings_read(void)
 {
     FIL file;
-    if (f_open(&file, SETTINGS_INI_PATH, FA_READ) != FR_OK)
+    if (!sd_is_available() ||
+        fs_check_result(f_open(&file, SETTINGS_INI_PATH, FA_READ)) != FR_OK)
         return defaults;
 
     settings_t cfg = {0};
@@ -181,7 +182,7 @@ settings_t settings_read(void)
     while (ok)
     {
         UINT count = 0U;
-        if (f_read(&file, buf, sizeof(buf), &count) != FR_OK)
+        if (fs_check_result(f_read(&file, buf, sizeof(buf), &count)) != FR_OK)
         {
             ok = false;
             break;
@@ -223,6 +224,6 @@ settings_t settings_read(void)
         ok = parse_line(s, &section, &cfg, &seen);
     }
 
-    if (f_close(&file) != FR_OK) ok = false;
+    if (!sd_is_available() || fs_check_result(f_close(&file)) != FR_OK) ok = false;
     return (ok && seen == KEY_ALL) ? cfg : defaults;
 }

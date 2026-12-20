@@ -1,5 +1,7 @@
 #include "main.h"
 #include "settings.h"
+#include "storage/record_files.h"
+#include "eeprom/eeprom.h"
 #include "string.h"
 
 /* Настройка громкости */
@@ -18,16 +20,8 @@
 #define TRK_INITIAL_LEVEL           true
 #define INITIAL_ACTIVE_MODES        0U
 
+#define SD_MISSING_MODE_TIME_MS     1000U
 #define UNLOCK_RECORD_TIMEOUT_MS    15000U
-#define RECORD_1_FILENAME           "frase1.wav"
-#define RECORD_2_FILENAME           "frase2.wav"
-#define PHRASE_1_FILENAME           RECORD_1_FILENAME
-#define PHRASE_2_FILENAME           RECORD_2_FILENAME
-#define RECORD_1_TEMP_FILENAME      "FR1TMP.WAV"
-#define RECORD_2_TEMP_FILENAME      "FR2TMP.WAV"
-#define RECORD_1_BACKUP_FILENAME    "FR1BAK.WAV"
-#define RECORD_2_BACKUP_FILENAME    "FR2BAK.WAV"
-
 #define CHANNEL_1                   (1U << 0)
 #define CHANNEL_2                   (1U << 1)
 #define CHANNEL_PRM                 (1U << 2)
@@ -113,10 +107,17 @@ typedef enum
     PRM_HELD_IN_COMBO
 } prm_hold_t;
 
+/* Номера 0..7 одновременно служат постоянными адресами ячеек EEPROM. */
 typedef enum
 {
-    VOLUME_RECEIVE = 0, VOLUME_GGS1, VOLUME_GGS2, VOLUME_APB1,
-    VOLUME_APB2, VOLUME_ANNOUNCE, VOLUME_PHRASE_1, VOLUME_PHRASE_2,
+    VOLUME_RECEIVE  = 0,
+    VOLUME_GGS1     = 1,
+    VOLUME_GGS2     = 2,
+    VOLUME_APB1     = 3,
+    VOLUME_APB2     = 4,
+    VOLUME_ANNOUNCE = 5,
+    VOLUME_PHRASE_1 = 6,
+    VOLUME_PHRASE_2 = 7,
     VOLUME_ALERT, VOLUME_ACHTUNG, VOLUME_COUNT
 } volume_target_t;
 
@@ -170,20 +171,9 @@ typedef struct
 {
     source_t source;
     bool is_holding;
+    bool started_without_sd;
+    uint32_t started_ms;
 } mode_params_t;
-
-typedef struct
-{
-    const char *filename;
-    const char *temporary;
-    const char *backup;
-} record_file_paths_t;
-
-static const record_file_paths_t record_files[2] =
-{
-    {RECORD_1_FILENAME, RECORD_1_TEMP_FILENAME, RECORD_1_BACKUP_FILENAME},
-    {RECORD_2_FILENAME, RECORD_2_TEMP_FILENAME, RECORD_2_BACKUP_FILENAME}
-};
 
 typedef struct
 {
@@ -277,13 +267,11 @@ volatile uint32_t uptime_ms = 0;
 
 static app_runtime_t app;
 static settings_t settings;
-sd_card_info_t card_info;
 
 static void process_state_event(app_event_t event, source_t source, int button);
 static void process_state_logic(void);
 static void process_achtung_button(void);
 static void process_trk_button(void);
-static void record_recover_files(void);
 static void update_indication(void);
 static void volume_init(void);
 static uint16_t transmission_led_for_mode(app_mode_t mode);
@@ -304,6 +292,13 @@ static void app_runtime_init(void)
 
 }
 
+/* Проверка интервала безопасна при переполнении uint32_t uptime_ms.
+ * Обслуживание должно выполняться чаще полного оборота таймера (~49.7 суток). */
+static bool interval_expired(uint32_t now, uint32_t started, uint32_t duration)
+{
+    return (uint32_t)(now - started) >= duration;
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -314,7 +309,7 @@ int main(void)
     periph_init();
     fs_unit(true);
     settings = settings_read();
-    record_recover_files();
+    app.record_storage_locked = !record_files_recover() && sd_is_available();
     tusb_init();
     printf("Firmware started v1.0\n");
 
@@ -340,6 +335,8 @@ int main(void)
         LedBlink_Update(uptime_ms);
         pin_polling();
         debounce_process(uptime_ms);
+        if (!audio_playback_is_file_open() && !wav_recording_is_open())
+            fs_poll(uptime_ms);
         process_achtung_button();
         process_trk_button();
 
@@ -375,27 +372,8 @@ void periph_init(void)
     LedBlink_Init();
     i2c_init();
 
-    /* Карта памяти и её подключение к дисковому интерфейсу. */
-    sd_status_t status = sd_init(&card_info);
-
-    if (status != SD_OK)
-    {
-        printf("SD init error: %d\n", status);
-        return;
-    }
-
-    diskio_set_sd_card(&card_info);
-
     /* Счётчик измерения производительности. */
     perf_counter_init();
-}
-
-
-/* Проверка интервала безопасна при переполнении uint32_t uptime_ms.
- * Обслуживание должно выполняться чаще полного оборота таймера (~49.7 суток). */
-static bool interval_expired(uint32_t now, uint32_t started, uint32_t duration)
-{
-    return (uint32_t)(now - started) >= duration;
 }
 
 static bool remote_source(source_t source)
@@ -439,18 +417,35 @@ static bool modes_are_compatible(app_mode_t first, app_mode_t second)
 /* Только действия входа/выхода. Условия допуска находятся в диспетчере. */
 static void activate_mode(app_mode_t mode, source_t source, bool is_holding)
 {
-    app.modes[mode].source = source;
-    app.modes[mode].is_holding = is_holding;
+    app.modes[mode] = (mode_params_t){.source = source, .is_holding = is_holding};
     app.active_modes |= MODE_MASK(mode);
     printf("START %s: source=%u holding=%u\r\n", mode_names[mode],
            (unsigned)source, (unsigned)is_holding);
 }
 
+/* Секунда индикации нужна только при заведомо недоступной карте на входе. */
+static void activate_file_mode(app_mode_t mode, source_t source, bool is_holding)
+{
+    activate_mode(mode, source, is_holding);
+    app.modes[mode].started_without_sd = !sd_is_available();
+    app.modes[mode].started_ms = uptime_ms;
+}
+
+static bool sd_minimum_active(app_mode_t mode)
+{
+    return app.modes[mode].started_without_sd &&
+           !interval_expired(uptime_ms, app.modes[mode].started_ms, SD_MISSING_MODE_TIME_MS);
+}
+
+static handler_responce_t process_without_sd(app_mode_t mode)
+{
+    return sd_minimum_active(mode) ? HANDLER_PROCESSING : HANDLER_FINISHED;
+}
+
 static void deactivate_mode(app_mode_t mode)
 {
     app.active_modes &= ~MODE_MASK(mode);
-    app.modes[mode].source = OUTSOURCE;
-    app.modes[mode].is_holding = false;
+    app.modes[mode] = (mode_params_t){.source = OUTSOURCE};
     printf("END %s\r\n", mode_names[mode]);
 }
 
@@ -504,14 +499,36 @@ static uint8_t volume_percent_to_code(uint8_t percent, bool file_playback)
     return (uint8_t)(-db * 2);
 }
 
+#if EEPROM_CELL_COUNT < 8
+#error "Volume settings require EEPROM cells 0..7"
+#endif
+
 static void volume_init(void)
 {
-    for (unsigned i = 0; i < VOLUME_COUNT; ++i)
+    const bool ready = EEPROM_Init() == EEPROM_OK;
+    if (!ready) printf("EEPROM INIT ERROR\r\n");
+
+    for (unsigned i = 0; i < VOLUME_ALERT; ++i)
     {
-        app.volume[i] = VOLUME_RANGE_CODE +
-            (volume_is_file((volume_target_t)i) ? VOLUME_FILE_BASE_CODE : 0);
+        const uint32_t base = volume_is_file((volume_target_t)i) ? VOLUME_FILE_BASE_CODE : 0U;
+        uint32_t code;
+        app.volume[i] = (uint8_t)(base + VOLUME_RANGE_CODE);
+#if PHRASE_VOLUME_POLICY == 0
+        /* Для фраз используется громкость канала. */
+        if (i == VOLUME_PHRASE_1 || i == VOLUME_PHRASE_2) continue;
+#endif
+        if (!ready) continue;
+        EEPROM_Status_t status = EEPROM_Read((uint16_t)i, &code);
+        if (status == EEPROM_EMPTY) continue;
+        /* Проверяем все 32 бита до приведения к коду AIC3104. */
+        if (status == EEPROM_OK && code >= base && code <= base + VOLUME_RANGE_CODE &&
+            (code - base) % VOLUME_STEP_CODE == 0U)
+            app.volume[i] = (uint8_t)code;
+        else
+            printf("EEPROM INVALID VOLUME: target=%u\r\n", i);
     }
 
+    /* Обе аварийные громкости по-прежнему задаются через settings. */
     app.volume[VOLUME_ALERT] = volume_percent_to_code(settings.alarm_volume, true);
     app.volume[VOLUME_ACHTUNG] = volume_percent_to_code(settings.fire_volume, true);
 }
@@ -584,16 +601,20 @@ static FRESULT playback_start_file(const char *filename, uint8_t channels, uint8
     return FR_OK;
 }
 
+/* Потерянная карта уже снята с регистрации. USB в этом случае сообщает
+ * об отсутствии носителя. Блокируем только доступ к незакрытым файлам. */
+static void restore_usb(bool unresolved)
+{
+    app.record_storage_locked = sd_is_available() && unresolved;
+    if (app.record_storage_locked)
+        printf("SD: unresolved file state, USB remains disconnected\r\n");
+    else
+        tud_connect();
+}
+
 static void playback_restore_usb(void)
 {
-    if (audio_playback_is_file_open())
-    {
-        app.record_storage_locked = true;
-        printf("PLAYBACK: file still open, USB remains disconnected\r\n");
-        return;
-    }
-
-    if (!app.record_storage_locked) tud_connect();
+    restore_usb(app.record_storage_locked || audio_playback_is_file_open());
 }
 
 static void playback_start_mode(
@@ -604,39 +625,47 @@ static void playback_start_mode(
     uint8_t hardware
 )
 {
-    if (app.record_storage_locked)
+    if (sd_is_available())
     {
-        printf("%s PLAYBACK BLOCKED: SD file is still open\r\n", mode_names[mode]);
-        return;
-    }
-
-    tud_disconnect();
-
-    for (unsigned i = 0U; i < TRANSMISSION_LINE_COUNT; ++i)
-    {
-        const transmission_line_config_t *line = &transmission_lines[i];
-
-        if (playback_line_enabled(line, channels))
+        if (app.record_storage_locked)
         {
-            swich_relay(line->relay_number, GGS);
+            printf("%s PLAYBACK BLOCKED: SD file is still open\r\n", mode_names[mode]);
+            return;
+        }
+
+        tud_disconnect();
+
+        for (unsigned i = 0U; i < TRANSMISSION_LINE_COUNT; ++i)
+        {
+            const transmission_line_config_t *line = &transmission_lines[i];
+
+            if (playback_line_enabled(line, channels))
+            {
+                swich_relay(line->relay_number, GGS);
+            }
+        }
+
+        FRESULT result = playback_start_file(filename, channels, hardware);
+
+        if (result != FR_OK)
+        {
+            printf("%s PLAYBACK ERROR: %d\r\n", mode_names[mode], (int)result);
+            if (audio_playback_is_file_open()) audio_playback_stop();
+            playback_restore_usb();
+            return;
         }
     }
-
-    FRESULT result = playback_start_file(filename, channels, hardware);
-
-    if (result != FR_OK)
-    {
-        printf("%s PLAYBACK ERROR: %d\r\n", mode_names[mode], (int)result);
-        if (audio_playback_is_file_open()) audio_playback_stop();
-        playback_restore_usb();
-        return;
-    }
-
-    activate_mode(mode, source, false);
+    activate_file_mode(mode, source, false);
 }
 
 static void playback_end_mode(app_mode_t mode, uint8_t channels)
 {
+    if (app.modes[mode].started_without_sd)
+    {
+        deactivate_mode(mode);
+        return;
+    }
+
     playback_set_amplifiers(channels, false);
 
     if (audio_playback_is_active() || audio_playback_is_file_open())
@@ -780,6 +809,13 @@ static void reset_auto_announce_sequence(void)
     app.auto_announce_wait_ms = 0U;
 }
 
+static void disable_auto_announce(void)
+{
+    if (app.auto_announce_1) set_auto_announce_1(false);
+    if (app.auto_announce_2) set_auto_announce_2(false);
+    reset_auto_announce_sequence();
+}
+
 static void start_auto_announce_delay(void)
 {
     app.auto_announce_file_ready = false;
@@ -860,46 +896,34 @@ static uint16_t announce_led_mask(int button, uint8_t channels)
 
     return mask;
 }
-static bool start_announce(uint8_t channels, source_t source, int button, const audio_file_t *file)
-{
-    if (app.record_storage_locked) return false;
-
-    tud_disconnect();
-
-    if (play_announce_file(file, channels) != FR_OK)
-    {
-        playback_restore_usb();
-        return false;
-    }
-
-    app.announce_button = button;
-    app.announce_channels = channels;
-    app.manual_announce_waiting = false;
-
-    activate_mode(ANNOUNCE, source, source != OUTSOURCE);
-    return true;
-}
 
 static void end_announce(void)
 {
     bool automatic = app.modes[ANNOUNCE].source == OUTSOURCE;
-
-    stop_announce_audio();
+    bool silent = app.modes[ANNOUNCE].started_without_sd;
+    if (!silent) stop_announce_audio();
 
     deactivate_mode(ANNOUNCE);
     app.announce_channels = 0U;
     app.announce_button = NO_BUTTON;
     app.manual_announce_waiting = false;
-    playback_restore_usb();
+    if (!silent) playback_restore_usb();
 
     if (automatic && (app.auto_announce_1 || app.auto_announce_2))
     {
-        start_auto_announce_delay();
+        if (sd_is_available()) start_auto_announce_delay();
+        else disable_auto_announce();
     }
 }
 
 static void set_announce_channels(uint8_t channels)
 {
+    if (app.modes[ANNOUNCE].started_without_sd)
+    {
+        app.announce_channels = channels;
+        return;
+    }
+
     uint8_t removed = (uint8_t)(app.announce_channels & (uint8_t)~channels);
 
     playback_set_amplifiers(removed, false);
@@ -939,8 +963,7 @@ static volume_target_t phrase_volume_target(uint8_t number, app_mode_t output)
 
 static bool start_phrase(source_t source, uint8_t number, app_mode_t output, uint8_t channel)
 {
-    if (app.record_storage_locked) return false;
-
+    if (number != 1U && number != 2U) return false;
     bool oper = channel == CHANNEL_PRM;
     const transmission_line_config_t *line = transmission_line_for_mode(output);
 
@@ -950,59 +973,64 @@ static bool start_phrase(source_t source, uint8_t number, app_mode_t output, uin
     }
     else if (line == NULL || line->channel_mask != channel) return false;
 
-    const char *filename = number == 1U ? PHRASE_1_FILENAME : PHRASE_2_FILENAME;
-    uint8_t hardware = app.volume[phrase_volume_target(number, output)];
+    if (sd_is_available())
+    {
+        if (app.record_storage_locked) return false;
+
+        const char *filename = record_files[number - 1U].filename;
+        uint8_t hardware = app.volume[phrase_volume_target(number, output)];
 #if PHRASE_VOLUME_POLICY == 0
-    hardware += VOLUME_FILE_BASE_CODE;
+        hardware += VOLUME_FILE_BASE_CODE;
 #endif
 
-    tud_disconnect();
+        tud_disconnect();
 
-    if (oper)
-    {
-        mute_oper();
-
-        if (!aic3104_i2s_right_lop(hardware))
+        if (oper)
         {
-            printf("PHRASE OPER: codec setup failed\r\n");
+            mute_oper();
+
+            if (!aic3104_i2s_right_lop(hardware))
+            {
+                printf("PHRASE OPER: codec setup failed\r\n");
+                playback_restore_usb();
+                return false;
+            }
+        }
+        else
+        {
+            mute_amplifier(line->amplifier_channel);
+            swich_relay(line->relay_number, transmission_relay_for_mode(output));
+            line->start_i2s(hardware);
+        }
+
+        FRESULT result = audio_playback_start(filename);
+
+        if (result != FR_OK)
+        {
+            printf("PHRASE START ERROR: %s (%d)\r\n", filename, (int)result);
+            if (audio_playback_is_file_open()) audio_playback_stop();
+
+            if (oper) aic3104_i2s_right_lop_stop();
+            else line->stop_i2s();
+
             playback_restore_usb();
             return false;
         }
+
+        if (oper) unmute_oper();
+        else unmute_amplifiers(line->amplifier_channel);
+        printf("PHRASE START: %s, output=%s\r\n", filename, oper ? "OPER" : mode_names[output]);
     }
-    else
-    {
-        mute_amplifier(line->amplifier_channel);
-        swich_relay(line->relay_number, transmission_relay_for_mode(output));
-        line->start_i2s(hardware);
-    }
-
-    FRESULT result = audio_playback_start(filename);
-
-    if (result != FR_OK)
-    {
-        printf("PHRASE START ERROR: %s (%d)\r\n", filename, (int)result);
-        if (audio_playback_is_file_open()) audio_playback_stop();
-
-        if (oper) aic3104_i2s_right_lop_stop();
-        else line->stop_i2s();
-
-        playback_restore_usb();
-        return false;
-    }
-
-    if (oper) unmute_oper();
-    else unmute_amplifiers(line->amplifier_channel);
 
     app.phrase_number = number;
     app.phrase_output = (int)output;
     app.phrase_channel = channel;
-    activate_mode(PHRASE, source, false);
-    printf("PHRASE START: %s, output=%s\r\n", filename, oper ? "OPER" : mode_names[output]);
+    activate_file_mode(PHRASE, source, false);
     return true;
 }
 static void end_phrase(void)
 {
-    if (app.phrase_output != NO_OUTPUT)
+    if (!app.modes[PHRASE].started_without_sd && app.phrase_output != NO_OUTPUT)
     {
         bool oper = app.phrase_channel == CHANNEL_PRM;
         const transmission_line_config_t *line = transmission_line_for_mode((app_mode_t)app.phrase_output);
@@ -1053,206 +1081,25 @@ static const record_file_paths_t *record_paths_for_button(int button)
     return NULL;
 }
 
-static FRESULT record_file_exists(const char *filename, bool *exists)
-{
-    FILINFO info;
-    FRESULT result = f_stat(filename, &info);
-
-    if (result == FR_NO_FILE)
-    {
-        *exists = false;
-        return FR_OK;
-    }
-
-    if (result != FR_OK) return result;
-    if ((info.fattrib & AM_DIR) != 0U) return FR_DENIED;
-
-    *exists = true;
-    return FR_OK;
-}
-
-static FRESULT record_discard_file(const record_file_paths_t *paths)
-{
-    bool exists = false;
-    FRESULT result = record_file_exists(paths->temporary, &exists);
-
-    if (result != FR_OK || !exists) return result;
-
-    return f_unlink(paths->temporary);
-}
-
-static FRESULT record_file_complete(const char *filename, bool *complete)
-{
-    *complete = false;
-
-    FILINFO info;
-    FRESULT result = f_stat(filename, &info);
-
-    if (result != FR_OK) return result;
-    if (info.fsize <= WAV_PCM_HEADER_BYTES) return FR_OK;
-
-    FIL file;
-    result = f_open(&file, filename, FA_READ);
-
-    if (result != FR_OK) return result;
-
-    uint8_t header[WAV_PCM_HEADER_BYTES];
-    UINT bytes_read = 0U;
-    result = f_read(&file, header, sizeof(header), &bytes_read);
-
-    FRESULT close_result = f_close(&file);
-
-    if (result == FR_OK) result = close_result;
-    if (result != FR_OK) return result;
-    if (bytes_read != sizeof(header)) return FR_OK;
-
-    if (memcmp(&header[0], "RIFF", 4U) != 0 ||
-        memcmp(&header[8], "WAVE", 4U) != 0 ||
-        memcmp(&header[12], "fmt ", 4U) != 0 ||
-        memcmp(&header[36], "data", 4U) != 0) return FR_OK;
-
-    uint32_t data_bytes = (uint32_t)header[40] |
-                          ((uint32_t)header[41] << 8U) |
-                          ((uint32_t)header[42] << 16U) |
-                          ((uint32_t)header[43] << 24U);
-
-    *complete = data_bytes > 0U && (FSIZE_t)data_bytes <= info.fsize - WAV_PCM_HEADER_BYTES;
-    return FR_OK;
-}
-
-static FRESULT record_recover_file(const record_file_paths_t *paths)
-{
-    bool backup_exists = false;
-    bool original_exists = false;
-    FRESULT result = record_file_exists(paths->backup, &backup_exists);
-
-    if (result != FR_OK) return result;
-
-    if (backup_exists)
-    {
-        result = record_file_exists(paths->filename, &original_exists);
-
-        if (result != FR_OK) return result;
-
-        if (!original_exists)
-        {
-            result = f_rename(paths->backup, paths->filename);
-        }
-        else
-        {
-            bool complete = false;
-            result = record_file_complete(paths->filename, &complete);
-
-            if (result != FR_OK) return result;
-
-            if (!complete)
-            {
-                result = f_unlink(paths->filename);
-
-                if (result == FR_OK)
-                {
-                    result = f_rename(paths->backup, paths->filename);
-                }
-            }
-            else
-            {
-                result = f_unlink(paths->backup);
-            }
-        }
-
-        if (result != FR_OK) return result;
-
-        printf("RECORD RECOVERY: %s\r\n", paths->filename);
-    }
-
-    return record_discard_file(paths);
-}
-
-static void record_recover_files(void)
-{
-    for (unsigned i = 0U; i < 2U; ++i)
-    {
-        FRESULT result = record_recover_file(&record_files[i]);
-
-        if (result != FR_OK)
-        {
-            app.record_storage_locked = true;
-            printf("RECORD RECOVERY ERROR: %s (%d)\r\n", record_files[i].filename, (int)result);
-        }
-    }
-}
-
-static FRESULT record_commit_file(const record_file_paths_t *paths)
-{
-    bool original_exists = false;
-    bool backup_exists = false;
-    bool complete = false;
-    FRESULT result = record_file_complete(paths->temporary, &complete);
-
-    if (result != FR_OK) return result;
-    if (!complete) return FR_DENIED;
-
-    result = record_file_exists(paths->filename, &original_exists);
-
-    if (result != FR_OK) return result;
-
-    result = record_file_exists(paths->backup, &backup_exists);
-
-    if (result != FR_OK) return result;
-    if (backup_exists) return FR_EXIST;
-
-    if (original_exists)
-    {
-        result = f_rename(paths->filename, paths->backup);
-
-        if (result != FR_OK) return result;
-    }
-
-    result = f_rename(paths->temporary, paths->filename);
-
-    if (result != FR_OK)
-    {
-        if (original_exists)
-        {
-            FRESULT rollback = f_rename(paths->backup, paths->filename);
-
-            if (rollback != FR_OK)
-            {
-                printf("RECORD ROLLBACK ERROR: %d\r\n", (int)rollback);
-            }
-        }
-
-        return result;
-    }
-
-    if (original_exists)
-    {
-        FRESULT cleanup = f_unlink(paths->backup);
-
-        if (cleanup != FR_OK)
-        {
-            printf("RECORD BACKUP CLEANUP ERROR: %d\r\n", (int)cleanup);
-        }
-    }
-
-    return FR_OK;
-}
-
 static bool start_record(source_t source, int button)
 {
     const record_file_paths_t *paths = record_paths_for_button(button);
+    bool available = sd_is_available();
+    if (paths == NULL || (available && app.record_storage_locked)) return false;
 
-    if (paths == NULL || app.record_storage_locked) return false;
-
-    tud_disconnect();
-
-    FRESULT result = record_recover_file(paths);
-    bool recovered = result == FR_OK;
-
-    if (result == FR_OK)
+    clear_record_unlock("consumed");
+    if (available)
     {
-        mux_channel_t input = source == REMOTE_1 ? MUX_CHANNEL_X0 : MUX_CHANNEL_X1;
+        tud_disconnect();
+        FRESULT result = record_recover_file(paths);
+        if (result != FR_OK)
+        {
+            printf("RECORD RECOVERY ERROR: %d\r\n", (int)result);
+            restore_usb(true);
+            return false;
+        }
 
+        mux_channel_t input = source == REMOTE_1 ? MUX_CHANNEL_X0 : MUX_CHANNEL_X1;
         playback_set_amplifiers(CHANNEL_1 | CHANNEL_2, false);
         mux_select(2U, input);
         aic3104_soft_reset();
@@ -1260,42 +1107,24 @@ static bool start_record(source_t source, int button)
         aic3104_line1lp_i2s();
 
         result = wav_recording_start(paths->temporary);
-    }
-
-    clear_record_unlock("consumed");
-
-    if (result != FR_OK)
-    {
-        printf("RECORD START ERROR: %s (%d)\r\n", paths->temporary, (int)result);
-
-        if (!recovered || wav_recording_is_open())
+        if (result != FR_OK)
         {
-            app.record_storage_locked = true;
-            printf("RECORD: SD state unresolved, USB remains disconnected\r\n");
+            printf("RECORD START ERROR: %s (%d)\r\n", paths->temporary, (int)result);
+            bool unresolved = wav_recording_is_open();
+            if (!unresolved && sd_is_available())
+                unresolved = record_discard_file(paths) != FR_OK;
+            restore_usb(unresolved);
+            return false;
         }
-        else
-        {
-            FRESULT cleanup = record_discard_file(paths);
-
-            if (cleanup != FR_OK)
-            {
-                app.record_storage_locked = true;
-                printf("RECORD TEMP CLEANUP ERROR: %d\r\n", (int)cleanup);
-            }
-
-            if (!app.record_storage_locked) tud_connect();
-        }
-
-        return false;
+        printf("RECORD START: %s\r\n", paths->temporary);
     }
 
     app.record_button = button;
     app.record_invalid = false;
-
-    activate_mode(RECORD, source, true);
-    printf("RECORD START: %s\r\n", paths->temporary);
+    activate_file_mode(RECORD, source, true);
     return true;
 }
+
 static void invalidate_record(void)
 {
 
@@ -1305,63 +1134,38 @@ static void invalidate_record(void)
 #endif
 
 }
+
 static void end_record(bool invalid)
 {
-    const record_file_paths_t *paths = record_paths_for_button(app.record_button);
-    FRESULT result = invalid ? wav_recording_abort() : wav_recording_end();
-
-    if (result != FR_OK)
+    if (!app.modes[RECORD].started_without_sd)
     {
-        invalid = true;
-        printf("RECORD END ERROR: %d\r\n", (int)result);
-    }
-
-    if (wav_recording_is_open())
-    {
-        app.record_storage_locked = true;
-        printf("RECORD: file still open, USB remains disconnected\r\n");
-    }
-    else if (paths != NULL)
-    {
-        if (invalid)
-        {
-            result = record_discard_file(paths);
-
-            if (result != FR_OK) app.record_storage_locked = true;
-        }
-        else
-        {
-            result = record_commit_file(paths);
-
-            if (result != FR_OK)
-            {
-                invalid = true;
-                FRESULT recovery = record_recover_file(paths);
-
-                if (recovery != FR_OK)
-                {
-                    app.record_storage_locked = true;
-                    printf("RECORD COMMIT RECOVERY ERROR: %d\r\n", (int)recovery);
-                }
-            }
-        }
-
+        const record_file_paths_t *paths = record_paths_for_button(app.record_button);
+        invalid = invalid || !sd_is_available();
+        FRESULT result = invalid ? wav_recording_abort() : wav_recording_end();
         if (result != FR_OK)
         {
-            printf("RECORD FILE ERROR: %d\r\n", (int)result);
+            invalid = true;
+            printf("RECORD END ERROR: %d\r\n", (int)result);
         }
+
+        bool unresolved = wav_recording_is_open() || paths == NULL;
+        if (!unresolved && sd_is_available())
+        {
+            result = record_finish_file(paths, &invalid);
+            unresolved = result != FR_OK;
+            if (unresolved) printf("RECORD FILE ERROR: %d\r\n", (int)result);
+        }
+        restore_usb(unresolved);
+        printf("RECORD END: button=%d invalid=%u\r\n", app.record_button, (unsigned)invalid);
     }
 
-    if (!app.record_storage_locked) tud_connect();
-
-    printf("RECORD END: button=%d invalid=%u\r\n", app.record_button, (unsigned)invalid);
-    
     deactivate_mode(RECORD);
     app.record_button = NO_BUTTON;
     app.record_invalid = false;
 }
+
 /* Только маршруты выбранного владельца.
- * В независимой политике громкость фразы в RECORD меняется только в памяти. */
+ * В независимой политике громкость фразы в RECORD сохраняется без изменения тракта. */
 static uint8_t volume_routes(volume_target_t target)
 {
     switch (target)
@@ -1403,6 +1207,9 @@ static void change_volume(volume_target_t target, bool increase, source_t source
         return;
     }
     app.volume[target] = (uint8_t)next;
+    /* При ошибке Flash оставляем уже применённую громкость до выключения. */
+    if (EEPROM_Write((uint16_t)target, (uint32_t)next) != EEPROM_OK)
+        printf("EEPROM WRITE ERROR: target=%u\r\n", (unsigned)target);
     printf("VOLUME: target=%u hardware=%u\r\n",
            (unsigned)target, (unsigned)next);
 }
@@ -1415,6 +1222,8 @@ static handler_responce_t process_playback(
     uint8_t hardware
 )
 {
+    if (app.modes[mode].started_without_sd) return process_without_sd(mode);
+
     FRESULT result = audio_playback_task();
 
     if (result != FR_OK)
@@ -1453,6 +1262,8 @@ static handler_responce_t process_achtung(void)
 
 static handler_responce_t process_record(void)
 {
+    if (app.modes[RECORD].started_without_sd) return process_without_sd(RECORD);
+
     FRESULT result = wav_recording_task();
 
     if (result != FR_OK)
@@ -1494,6 +1305,7 @@ static handler_responce_t process_manual_announce(void)
 
         if (play_announce_file(&app.manual_announce_file, app.announce_channels) != FR_OK)
         {
+            if (!sd_is_available()) return HANDLER_ERROR;
             app.manual_announce_wait_started_ms = uptime_ms;
             app.manual_announce_wait_ms = (uint32_t)app.manual_announce_file.delay * 1000U;
             app.manual_announce_waiting = true;
@@ -1506,6 +1318,7 @@ static handler_responce_t process_manual_announce(void)
 
     if (result != HANDLER_PROCESSING)
     {
+        if (!sd_is_available()) return HANDLER_ERROR;
         if (result == HANDLER_FINISHED)
         {
             printf("ANNOUNCE FILE FINISHED: %s\r\n", app.manual_announce_file.pathfile);
@@ -1521,6 +1334,8 @@ static handler_responce_t process_manual_announce(void)
 }
 static handler_responce_t process_phrase(void)
 {
+    if (app.modes[PHRASE].started_without_sd) return process_without_sd(PHRASE);
+
     FRESULT result = audio_playback_task();
 
     if (result != FR_OK)
@@ -1823,6 +1638,53 @@ void flush_combo(FlushContext context)
         process_state_event(VOLUME_DOWN, context.source, B_F2);
 }
 
+/* Общие условия запуска для ручных и автоматических объявлений. */
+static bool try_start_announce(source_t source, int button)
+{
+    if (mode_is_active(RECORD) || mode_is_active(ANNOUNCE) || mode_is_active(PHRASE) ||
+        mode_is_active(ALERT) || mode_is_active(ACHTUNG)) return false;
+    uint8_t requested = ANNOUNCE_CHANNELS & (CHANNEL_1 | CHANNEL_2);
+    uint8_t channels = requested;
+    if (mode_is_active(GGS1) || mode_is_active(APB1)) channels &= (uint8_t)~CHANNEL_1;
+    if (mode_is_active(GGS2) || mode_is_active(APB2)) channels &= (uint8_t)~CHANNEL_2;
+    if (channels == 0U || (ANNOUNCE_START_POLICY == ANNOUNCE_START_REJECT_ALL &&
+                           channels != requested)) return false;
+
+    bool available = sd_is_available();
+    if (available && app.record_storage_locked) return false;
+    if (available && source != OUTSOURCE)
+    {
+        announce_sequence_reset(&app.manual_announce_sequence,
+                                button == B_F1 ? ANNOUNCE_FOLDER_1 : ANNOUNCE_FOLDER_2,
+                                ANNOUNCE_ORDER_SEQUENTIAL,
+                                ANNOUNCE_MANUAL_END_POLICY == ANNOUNCE_MANUAL_LOOP);
+
+        if (!announce_sequence_next(&app.manual_announce_sequence, &app.manual_announce_file))
+        {
+            printf("ANNOUNCE: no files for F%d\r\n", button == B_F1 ? 1 : 2);
+            return false;
+        }
+    }
+
+    if (available)
+    {
+        const audio_file_t *file = source == OUTSOURCE
+            ? &app.auto_announce_file : &app.manual_announce_file;
+        tud_disconnect();
+        if (play_announce_file(file, channels) != FR_OK)
+        {
+            playback_restore_usb();
+            return false;
+        }
+    }
+
+    app.announce_button = button;
+    app.announce_channels = channels;
+    app.manual_announce_waiting = false;
+    activate_file_mode(ANNOUNCE, source, source != OUTSOURCE);
+    return true;
+}
+
 /* Входы/выходы разрешает только этот диспетчер.
  * Выбор ПРМ сохраняется, пока тракт занят более приоритетным режимом. */
 static void process_state_event(app_event_t event, source_t source, int button)
@@ -1864,7 +1726,7 @@ static void process_state_event(app_event_t event, source_t source, int button)
             if (!remote_source(source) || mode_is_active(ACHTUNG)) return;
             if (mode_is_active(ALERT))
             {
-                end_alert();
+                if (!sd_minimum_active(ALERT)) end_alert();
                 return;
             }
             if (mode_is_active(RECEIVE)) end_receive();
@@ -1889,7 +1751,8 @@ static void process_state_event(app_event_t event, source_t source, int button)
             break;
 
         case ACHTUNG_RELEASED:
-            if (source == OUTSOURCE && mode_is_active(ACHTUNG)) end_achtung();
+            if (source == OUTSOURCE && mode_is_active(ACHTUNG) && !sd_minimum_active(ACHTUNG))
+                end_achtung();
             break;
 
         case RECEIVE_SET_FORCED_ON:
@@ -1986,19 +1849,26 @@ static void process_state_event(app_event_t event, source_t source, int button)
         case AUTO_ANNOUNCE_2_TOGGLE:
             if (!mode_is_active(ALERT) && !mode_is_active(ACHTUNG))
             {
-                if (mode_is_active(ANNOUNCE) && app.modes[ANNOUNCE].source == OUTSOURCE) end_announce();
+                if (mode_is_active(ANNOUNCE) && app.modes[ANNOUNCE].source == OUTSOURCE)
+                {
+                    if (sd_minimum_active(ANNOUNCE)) return;
+                    end_announce();
+                    if (!sd_is_available()) return;
+                }
                 if (event == AUTO_ANNOUNCE_1_TOGGLE) set_auto_announce_1(!app.auto_announce_1);
                 else set_auto_announce_2(!app.auto_announce_2);
                 reset_auto_announce_sequence();
+                /* Без карты одна попытка занять каналы, без ожидания и повторов. */
+                if (!sd_is_available() && (app.auto_announce_1 || app.auto_announce_2) &&
+                    !try_start_announce(OUTSOURCE, NO_BUTTON))
+                    disable_auto_announce();
             }
             break;
 
         case AUTO_ANNOUNCE_FINISHED:
             if (source != OUTSOURCE) return;
             if (mode_is_active(ANNOUNCE) && app.modes[ANNOUNCE].source == OUTSOURCE) end_announce();
-            if (app.auto_announce_1) set_auto_announce_1(false);
-            if (app.auto_announce_2) set_auto_announce_2(false);
-            reset_auto_announce_sequence();
+            disable_auto_announce();
             printf("AUTO_ANNOUNCE: no files, disabled\r\n");
             break;
 
@@ -2027,34 +1897,7 @@ static void process_state_event(app_event_t event, source_t source, int button)
                 start_record(source, button);
                 return;
             }
-            if (mode_is_active(RECORD) || mode_is_active(ANNOUNCE) || mode_is_active(PHRASE) ||
-                mode_is_active(ALERT) || mode_is_active(ACHTUNG)) return;
-            uint8_t requested = ANNOUNCE_CHANNELS & (CHANNEL_1 | CHANNEL_2);
-            uint8_t channels = requested;
-            if (mode_is_active(GGS1) || mode_is_active(APB1)) channels &= (uint8_t)~CHANNEL_1;
-            if (mode_is_active(GGS2) || mode_is_active(APB2)) channels &= (uint8_t)~CHANNEL_2;
-            if (channels == 0U || (ANNOUNCE_START_POLICY == ANNOUNCE_START_REJECT_ALL &&
-                                   channels != requested)) return;
-
-            if (event == ANNOUNCE_START)
-            {
-                start_announce(channels, source, button, &app.auto_announce_file);
-            }
-            else
-            {
-                announce_sequence_reset(&app.manual_announce_sequence,
-                                        button == B_F1 ? ANNOUNCE_FOLDER_1 : ANNOUNCE_FOLDER_2,
-                                        ANNOUNCE_ORDER_SEQUENTIAL,
-                                        ANNOUNCE_MANUAL_END_POLICY == ANNOUNCE_MANUAL_LOOP);
-
-                if (!announce_sequence_next(&app.manual_announce_sequence, &app.manual_announce_file))
-                {
-                    printf("ANNOUNCE: no files for F%d\r\n", button == B_F1 ? 1 : 2);
-                    return;
-                }
-
-                start_announce(channels, source, button, &app.manual_announce_file);
-            }
+            try_start_announce(source, button);
             break;
         }
 
@@ -2064,13 +1907,14 @@ static void process_state_event(app_event_t event, source_t source, int button)
             button = event == ANNOUNCE_1_RELEASE ? B_F1 : B_F2;
             if (mode_is_active(RECORD))
             {
-                if (app.modes[RECORD].source == source && app.record_button == button)
+                if (app.modes[RECORD].source == source && app.record_button == button &&
+                    !sd_minimum_active(RECORD))
                     end_record(app.record_invalid);
                 return;
             }
             if (!mode_is_active(ANNOUNCE)) return;
             if (app.modes[ANNOUNCE].source == source && app.modes[ANNOUNCE].is_holding &&
-                app.announce_button == button) end_announce();
+                app.announce_button == button && !sd_minimum_active(ANNOUNCE)) end_announce();
             break;
 
         case ANNOUNCE_FINISHED:
@@ -2112,21 +1956,10 @@ static void process_state_event(app_event_t event, source_t source, int button)
                 (channel == CHANNEL_1 && (mode_is_active(GGS1) || mode_is_active(APB1))) ||
                 (channel == CHANNEL_2 && (mode_is_active(GGS2) || mode_is_active(APB2)))) return;
 
-            if (app.record_storage_locked) return;
-
             if (mode_is_active(ANNOUNCE))
             {
-                const char *filename = number == 1U ? PHRASE_1_FILENAME : PHRASE_2_FILENAME;
-                FILINFO info;
-                FRESULT result = f_stat(filename, &info);
-
-                if (result != FR_OK || (info.fattrib & AM_DIR) != 0U ||
-                    info.fsize <= WAV_PCM_HEADER_BYTES)
-                {
-                    printf("PHRASE UNAVAILABLE: %s (%d)\r\n", filename, (int)result);
-                    return;
-                }
-
+                if (sd_is_available() && (app.record_storage_locked ||
+                    !record_phrase_available(record_files[number - 1U].filename))) return;
                 end_announce();
             }
 
@@ -2195,8 +2028,8 @@ static void process_state_event(app_event_t event, source_t source, int button)
 
 static void process_state_logic(void)
 {
-    if (mode_is_active(ALERT) && process_alert() == HANDLER_ERROR) end_alert();
-    if (mode_is_active(ACHTUNG) && process_achtung() == HANDLER_ERROR) end_achtung();
+    if (mode_is_active(ALERT) && process_alert() != HANDLER_PROCESSING) end_alert();
+    if (mode_is_active(ACHTUNG) && process_achtung() != HANDLER_PROCESSING) end_achtung();
     /* Проверяем уровень TRK и после возврата в AUTO, и после освобождения тракта. */
     if (!mode_is_active(RECEIVE) && receive_requested() && !app.receive_start_failed)
         process_state_event(RECEIVE_START, OUTSOURCE, NO_BUTTON);
@@ -2206,7 +2039,12 @@ static void process_state_logic(void)
         process_state_event(RECEIVE_FINISHED, OUTSOURCE, NO_BUTTON);
     if (mode_is_active(ANNOUNCE))
     {
-        if (app.modes[ANNOUNCE].source == OUTSOURCE)
+        if (!sd_is_available())
+        {
+            /* При потере карты во время работы нет минимальной задержки. */
+            if (!sd_minimum_active(ANNOUNCE)) end_announce();
+        }
+        else if (app.modes[ANNOUNCE].source == OUTSOURCE)
         {
             handler_responce_t result = process_announce();
 
@@ -2234,13 +2072,26 @@ static void process_state_logic(void)
         else if (result == HANDLER_ERROR)
             process_state_event(PHRASE_ERROR, OUTSOURCE, NO_BUTTON);
     }
-    if (mode_is_active(RECORD) && process_record() == HANDLER_ERROR)
-        process_state_event(RECORD_ERROR, OUTSOURCE, NO_BUTTON);
+    if (mode_is_active(RECORD))
+    {
+        handler_responce_t result = process_record();
+        if (result == HANDLER_FINISHED) end_record(false);
+        else if (result == HANDLER_ERROR)
+            process_state_event(RECORD_ERROR, OUTSOURCE, NO_BUTTON);
+    }
     if (app.unlock_record && process_record_unlock() == HANDLER_FINISHED)
         process_state_event(RECORD_UNLOCK_EXPIRED, OUTSOURCE, NO_BUTTON);
 
     if (app.auto_announce_1 || app.auto_announce_2)
     {
+        if (!sd_is_available())
+        {
+            /* При потере SD в паузе не начинать новое объявление. */
+            if (!app.modes[ANNOUNCE].started_without_sd || app.modes[ANNOUNCE].source != OUTSOURCE)
+                disable_auto_announce();
+            return;
+        }
+
         handler_responce_t result = process_auto_announce();
 
         if (result == HANDLER_ERROR)
@@ -2252,8 +2103,12 @@ static void process_state_logic(void)
             process_state_event(ANNOUNCE_START, OUTSOURCE, NO_BUTTON);
             app.auto_announce_file_ready = false;
 
-            /* Не удалось занять каналы или открыть файл: отсчитываем его задержку. */
-            if (!mode_is_active(ANNOUNCE) || app.modes[ANNOUNCE].source != OUTSOURCE)
+            /* При потере SD не планируем следующий файл. */
+            if (!sd_is_available())
+            {
+                disable_auto_announce();
+            }
+            else if (!mode_is_active(ANNOUNCE) || app.modes[ANNOUNCE].source != OUTSOURCE)
             {
                 start_auto_announce_delay();
             }

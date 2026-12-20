@@ -12,6 +12,7 @@ set(SOURCES
     "app/i2s/i2s2.c"
     "app/media/audio_playback.c"
     "app/media/mp3_decoder.c"
+    "app/media/siren_pcm.c"
     "app/media/wav_decoder.c"
     "app/media/wav_encoder.c"
     "app/memory_print/memory_print.c"

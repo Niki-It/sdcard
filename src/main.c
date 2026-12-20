@@ -579,28 +579,6 @@ static void playback_set_i2s(uint8_t channels, bool enabled, uint8_t hardware)
     }
 }
 
-static FRESULT playback_start_file(const char *filename, uint8_t channels, uint8_t hardware)
-{
-    playback_set_amplifiers(channels, false);
-
-    aic3104_soft_reset();
-    aic3104_init_clocking();
-    playback_set_i2s(channels, true, hardware);
-
-    FRESULT result = audio_playback_start(filename);
-
-    if (result != FR_OK)
-    {
-        playback_set_i2s(channels, false, 0U);
-        return result;
-    }
-
-    playback_set_amplifiers(channels, true);
-    printf("PLAYBACK START: %s\r\n", filename);
-
-    return FR_OK;
-}
-
 /* Потерянная карта уже снята с регистрации. USB в этом случае сообщает
  * об отсутствии носителя. Блокируем только доступ к незакрытым файлам. */
 static void restore_usb(bool unresolved)
@@ -625,47 +603,39 @@ static void playback_start_mode(
     uint8_t hardware
 )
 {
-    if (sd_is_available())
+    /* Тревога всегда занимает реальный тракт, даже без SD. */
+    bool use_file = sd_is_available() && !app.record_storage_locked &&
+                    filename != NULL && filename[0] != '\0';
+    if (use_file) tud_disconnect();
+
+    for (unsigned i = 0U; i < TRANSMISSION_LINE_COUNT; ++i)
     {
-        if (app.record_storage_locked)
-        {
-            printf("%s PLAYBACK BLOCKED: SD file is still open\r\n", mode_names[mode]);
-            return;
-        }
-
-        tud_disconnect();
-
-        for (unsigned i = 0U; i < TRANSMISSION_LINE_COUNT; ++i)
-        {
-            const transmission_line_config_t *line = &transmission_lines[i];
-
-            if (playback_line_enabled(line, channels))
-            {
-                swich_relay(line->relay_number, GGS);
-            }
-        }
-
-        FRESULT result = playback_start_file(filename, channels, hardware);
-
-        if (result != FR_OK)
-        {
-            printf("%s PLAYBACK ERROR: %d\r\n", mode_names[mode], (int)result);
-            if (audio_playback_is_file_open()) audio_playback_stop();
-            playback_restore_usb();
-            return;
-        }
+        const transmission_line_config_t *line = &transmission_lines[i];
+        if (playback_line_enabled(line, channels))
+            swich_relay(line->relay_number, GGS);
     }
-    activate_file_mode(mode, source, false);
+
+    playback_set_amplifiers(channels, false);
+    aic3104_soft_reset();
+    aic3104_init_clocking();
+    playback_set_i2s(channels, true, hardware);
+
+    FRESULT result = audio_playback_start_siren(use_file ? filename : NULL);
+    if (result != FR_OK)
+    {
+        printf("%s START ERROR: %d\r\n", mode_names[mode], (int)result);
+        playback_set_i2s(channels, false, 0U);
+        playback_restore_usb();
+        return;
+    }
+
+    if (use_file && !audio_playback_is_file_open()) playback_restore_usb();
+    playback_set_amplifiers(channels, true);
+    activate_mode(mode, source, false);
 }
 
 static void playback_end_mode(app_mode_t mode, uint8_t channels)
 {
-    if (app.modes[mode].started_without_sd)
-    {
-        deactivate_mode(mode);
-        return;
-    }
-
     playback_set_amplifiers(channels, false);
 
     if (audio_playback_is_active() || audio_playback_is_file_open())
@@ -1215,49 +1185,22 @@ static void change_volume(volume_target_t target, bool increase, source_t source
 }
 
 /* Периодические обработчики не содержат блокирующих ожиданий. */
-static handler_responce_t process_playback(
-    app_mode_t mode,
-    uint8_t channels,
-    const char *filename,
-    uint8_t hardware
-)
+static handler_responce_t process_siren(void)
 {
-    if (app.modes[mode].started_without_sd) return process_without_sd(mode);
-
+    bool had_file = audio_playback_is_file_open();
+    /* Короткий файл может повторяться из кэша FatFs. Проверяем SD между
+     * синхронными чтениями с тем же периодом, что и в простое. */
+    if (had_file) fs_poll(uptime_ms);
     FRESULT result = audio_playback_task();
-
     if (result != FR_OK)
     {
-        printf("%s PLAYBACK ERROR: %d\r\n", mode_names[mode], (int)result);
+        printf("SIREN PLAYBACK ERROR: %d\r\n", (int)result);
         return HANDLER_ERROR;
     }
 
-    if (!audio_playback_is_active())
-    {
-        printf("PLAYBACK FINISHED: %s\r\n", filename);
-
-        result = playback_start_file(filename, channels, hardware);
-
-        if (result != FR_OK)
-        {
-            printf("%s RESTART ERROR: %d\r\n", mode_names[mode], (int)result);
-            return HANDLER_ERROR;
-        }
-    }
-
+    /* После переключения на синтез карта плееру больше не нужна. */
+    if (had_file && !audio_playback_is_file_open()) playback_restore_usb();
     return HANDLER_PROCESSING;
-}
-
-static handler_responce_t process_alert(void)
-{
-    return process_playback(ALERT, ALERT_CHANNELS, settings.alarm_file,
-                            app.volume[VOLUME_ALERT]);
-}
-
-static handler_responce_t process_achtung(void)
-{
-    return process_playback(ACHTUNG, ACHTUNG_CHANNELS, settings.fire_file,
-                            app.volume[VOLUME_ACHTUNG]);
 }
 
 static handler_responce_t process_record(void)
@@ -1726,7 +1669,7 @@ static void process_state_event(app_event_t event, source_t source, int button)
             if (!remote_source(source) || mode_is_active(ACHTUNG)) return;
             if (mode_is_active(ALERT))
             {
-                if (!sd_minimum_active(ALERT)) end_alert();
+                end_alert();
                 return;
             }
             if (mode_is_active(RECEIVE)) end_receive();
@@ -1751,7 +1694,7 @@ static void process_state_event(app_event_t event, source_t source, int button)
             break;
 
         case ACHTUNG_RELEASED:
-            if (source == OUTSOURCE && mode_is_active(ACHTUNG) && !sd_minimum_active(ACHTUNG))
+            if (source == OUTSOURCE && mode_is_active(ACHTUNG))
                 end_achtung();
             break;
 
@@ -2028,8 +1971,8 @@ static void process_state_event(app_event_t event, source_t source, int button)
 
 static void process_state_logic(void)
 {
-    if (mode_is_active(ALERT) && process_alert() != HANDLER_PROCESSING) end_alert();
-    if (mode_is_active(ACHTUNG) && process_achtung() != HANDLER_PROCESSING) end_achtung();
+    if (mode_is_active(ALERT) && process_siren() == HANDLER_ERROR) end_alert();
+    if (mode_is_active(ACHTUNG) && process_siren() == HANDLER_ERROR) end_achtung();
     /* Проверяем уровень TRK и после возврата в AUTO, и после освобождения тракта. */
     if (!mode_is_active(RECEIVE) && receive_requested() && !app.receive_start_failed)
         process_state_event(RECEIVE_START, OUTSOURCE, NO_BUTTON);

@@ -32,8 +32,7 @@ enum
     KEY_LINEIN       = 1U << 2,
     KEY_RECEIVE_TIME = 1U << 3,
     KEY_ALARM_FILE   = 1U << 4,
-    KEY_FIRE_FILE    = 1U << 5,
-    KEY_ALL          = (1U << 6) - 1U
+    KEY_FIRE_FILE    = 1U << 5
 };
 
 static char *trim(char *s)
@@ -103,7 +102,7 @@ static bool parse_line(char *line, section_t *section, settings_t *cfg,
     }
 
     char *eq = strchr(s, '=');
-    if (eq == NULL) return false;
+    if (eq == NULL) return *section == SECTION_FILES;
     *eq = '\0';
     char *key = trim(s);
     char *value = trim(eq + 1);
@@ -143,17 +142,24 @@ static bool parse_line(char *line, section_t *section, settings_t *cfg,
     }
     else
     {
+        char *path;
         if (strcmp(key, "ALARM_FILE") == 0)
         {
             bit = KEY_ALARM_FILE;
-            valid = read_path(value, cfg->alarm_file);
+            path = cfg->alarm_file;
         }
         else if (strcmp(key, "FIRE_FILE") == 0)
         {
             bit = KEY_FIRE_FILE;
-            valid = read_path(value, cfg->fire_file);
+            path = cfg->fire_file;
         }
         else return true;
+
+        /* Отсутствующий, повторный или неверный путь включает синтез
+         * только для данной тревоги. Остальные настройки сохраняются. */
+        if ((*seen & bit) || !read_path(value, path)) path[0] = '\0';
+        *seen |= bit;
+        return true;
     }
 
     if (!valid || (*seen & bit)) return false;
@@ -161,7 +167,7 @@ static bool parse_line(char *line, section_t *section, settings_t *cfg,
     return true;
 }
 
-/* Читаем во временную структуру. При любой ошибке отбрасываем её целиком. */
+/* Если INI отсутствует, используем штатные имена файлов из defaults. */
 settings_t settings_read(void)
 {
     FIL file;
@@ -169,7 +175,10 @@ settings_t settings_read(void)
         fs_check_result(f_open(&file, SETTINGS_INI_PATH, FA_READ)) != FR_OK)
         return defaults;
 
-    settings_t cfg = {0};
+    /* Каждый пропущенный параметр сохраняет собственное значение по умолчанию.
+     * Пути в существующем INI обязательны только для файловой сирены. */
+    settings_t cfg = defaults;
+    cfg.alarm_file[0] = cfg.fire_file[0] = '\0';
     section_t section = SECTION_NONE;
     unsigned seen = 0U;
     unsigned total = 0U;
@@ -225,5 +234,11 @@ settings_t settings_read(void)
     }
 
     if (!sd_is_available() || fs_check_result(f_close(&file)) != FR_OK) ok = false;
-    return (ok && seen == KEY_ALL) ? cfg : defaults;
+    if (!ok)
+    {
+        /* Повреждённый INI не должен молча подменять пути к тревогам. */
+        cfg = defaults;
+        cfg.alarm_file[0] = cfg.fire_file[0] = '\0';
+    }
+    return cfg;
 }

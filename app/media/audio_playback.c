@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <strings.h>
 #include "stdio.h"
 
 #include "stm32f4xx.h"
@@ -11,6 +12,7 @@
 #include "audio_pcm.h"
 #include "wav_decoder.h"
 #include "mp3_decoder.h"
+#include "siren_pcm.h"
 
 #include "i2s/i2s2.h"
 #include "circular/ring.h"
@@ -44,6 +46,9 @@ typedef struct
     bool file_open;
     bool owns_i2s;
     bool decoder_active;
+    bool siren_mode;
+    bool loop_has_pcm;
+    uint32_t sample_rate;
 
     audio_format_t format;
     audio_playback_state_t state;
@@ -91,6 +96,28 @@ static FRESULT decoder_prepare(void)
 }
 
 
+/* Моно PCM16 -> одинаковые левый и правый каналы I2S.
+ * Один шаг генератора на кадр. Большой промежуточный буфер не нужен. */
+static void siren_read_pcm(uint8_t *dst, uint32_t capacity, audio_pcm_result_t *pcm)
+{
+    int16_t mono[64];
+    uint32_t frames = capacity / AUDIO_PCM_FRAME_BYTES;
+    while (frames != 0U)
+    {
+        uint32_t count = frames > 64U ? 64U : frames;
+        siren_generate(mono, count);
+        for (uint32_t i = 0U; i < count; ++i)
+        {
+            int16_t stereo[2] = {mono[i], mono[i]};
+            memcpy(dst, stereo, sizeof(stereo));
+            dst += sizeof(stereo);
+        }
+        frames -= count;
+    }
+    pcm->bytes = capacity;
+    pcm->end = false;
+}
+
 static FRESULT decoder_read_pcm(
     uint8_t *destination,
     uint32_t capacity,
@@ -99,6 +126,10 @@ static FRESULT decoder_read_pcm(
 {
     switch (playback.format)
     {
+        case AUDIO_FORMAT_SIREN:
+            siren_read_pcm(destination, capacity, result);
+            return FR_OK;
+
         case AUDIO_FORMAT_WAV:
             return wav_decoder_read_pcm(
                 destination,
@@ -145,6 +176,49 @@ static void reset_reservation(void)
 }
 
 
+/* Освобождение файла отдельно от остановки TX. При переходе на генератор
+ * резерв кольца, опубликованные блоки и работа DMA остаются нетронутыми. */
+static FRESULT release_file(FRESULT result)
+{
+    if (playback.decoder_active)
+    {
+        decoder_close();
+        playback.decoder_active = false;
+    }
+
+    /* Декодеры передают FR_DISK_ERR от FatFs. FR_NOT_READY возможен и у I2S. */
+    if (result == FR_DISK_ERR && sd_is_available())
+        sd_mark_unavailable();
+
+    if (playback.file_open)
+    {
+        FRESULT close_result = sd_is_available()
+            ? fs_check_result(f_close(&playback.file)) : FR_NOT_READY;
+
+        if (close_result == FR_OK || !sd_is_available())
+        {
+            playback.file_open = false;
+            playback.file.obj.fs = NULL;
+        }
+
+        if (result == FR_OK)
+        {
+            result = close_result;
+        }
+    }
+
+    return result;
+}
+
+static void switch_to_siren(FRESULT reason)
+{
+    (void)release_file(reason);
+    playback.format = AUDIO_FORMAT_SIREN;
+    siren_init(playback.sample_rate);
+    printf("SIREN: PCM fallback, reason=%d, rate=%lu\r\n",
+           (int)reason, (unsigned long)playback.sample_rate);
+}
+
 static FRESULT finish_playback(
     FRESULT result,
     audio_playback_state_t final_state
@@ -181,33 +255,7 @@ static FRESULT finish_playback(
         playback.owns_i2s = false;
     }
 
-    if (playback.decoder_active)
-    {
-        decoder_close();
-        playback.decoder_active = false;
-    }
-
-    /* Декодеры передают FR_DISK_ERR от FatFs. FR_NOT_READY возможен и у I2S. */
-    if (result == FR_DISK_ERR && sd_is_available())
-        sd_mark_unavailable();
-
-    if (playback.file_open)
-    {
-        FRESULT close_result = sd_is_available()
-            ? fs_check_result(f_close(&playback.file)) : FR_NOT_READY;
-
-        if (close_result == FR_OK || !sd_is_available())
-        {
-            playback.file_open = false;
-            playback.file.obj.fs = NULL;
-        }
-
-        if (result == FR_OK)
-        {
-            result = close_result;
-        }
-    }
-
+    result = release_file(result);
     playback.error = result;
 
     playback.state = result == FR_OK
@@ -375,120 +423,126 @@ static FRESULT start_output(bool end)
 }
 
 
-FRESULT audio_playback_start(const TCHAR *filename)
+static uint32_t decoder_sample_rate(void)
+{
+    return playback.format == AUDIO_FORMAT_MP3
+        ? mp3_decoder_get_sample_rate() : wav_decoder_get_sample_rate();
+}
+
+static FRESULT open_audio_file(const TCHAR *filename)
 {
     if (!sd_is_available()) return FR_NOT_READY;
-
-    if (audio_playback_is_active() ||
-        playback.file_open ||
-        playback.owns_i2s ||
-        i2s_is_busy())
-    {
-        return FR_DENIED;
-    }
-
-    if (filename == NULL || filename[0] == 0)
-    {
-        return FR_INVALID_NAME;
-    }
+    if (playback.file_open) return FR_DENIED;
+    if (filename == NULL || filename[0] == 0) return FR_INVALID_NAME;
 
     const char *ext = strrchr(filename, '.');
+    if (ext == NULL) return FR_INVALID_NAME;
+    if (strcasecmp(ext, ".wav") == 0) playback.format = AUDIO_FORMAT_WAV;
+    else if (strcasecmp(ext, ".mp3") == 0) playback.format = AUDIO_FORMAT_MP3;
+    else return FR_INVALID_PARAMETER;
 
-    if (ext == NULL) {
-        return FR_INVALID_NAME;
-    }
+    FRESULT result = fs_check_result(f_open(&playback.file, filename, FA_READ));
+    if (result != FR_OK) return result;
 
-    if (strcmp(ext, ".wav") == 0) {
-        playback.format = AUDIO_FORMAT_WAV;
-    }
-    else if (strcmp(ext, ".mp3") == 0) {
-        playback.format = AUDIO_FORMAT_MP3;
-    }
-    else {
+    playback.file_open = true;
+    playback.decoder_active = true; /* Очистить и частично подготовленный декодер. */
+    result = decoder_prepare();
+    if (result != FR_OK) return result;
+
+    uint32_t rate = decoder_sample_rate();
+    /* Неподдерживаемая частота файла не является ошибкой карты или I2S. */
+    if (rate != 32000U && rate != 44100U && rate != 48000U)
         return FR_INVALID_PARAMETER;
-    }
+
+    playback.sample_rate = rate;
+    return FR_OK;
+}
+
+static FRESULT start_playback(const TCHAR *filename, bool siren_mode)
+{
+    if (audio_playback_is_active() || playback.owns_i2s || i2s_is_busy() ||
+        (playback.file_open && !siren_mode))
+        return FR_DENIED;
 
     if (audio_ring.storage == NULL ||
         audio_ring.block_size != I2S_AUDIO_BLOCK_BYTES ||
         audio_ring.block_count != I2S_AUDIO_BLOCK_COUNT)
-    {
         return FR_INVALID_PARAMETER;
-    }
 
     playback.state = AUDIO_PLAYBACK_IDLE;
     playback.error = FR_OK;
-
+    playback.siren_mode = siren_mode;
+    playback.loop_has_pcm = false;
+    playback.sample_rate = SINE_SAMPLE_RATE;
     reset_reservation();
 
-    FRESULT result = fs_check_result(f_open(
-        &playback.file,
-        filename,
-        FA_READ
-    ));
-
+    FRESULT result = open_audio_file(filename);
     if (result != FR_OK)
     {
-        return finish_playback(
-            result,
-            AUDIO_PLAYBACK_ERROR
-        );
+        if (!siren_mode) return finish_playback(result, AUDIO_PLAYBACK_ERROR);
+        switch_to_siren(result);
     }
 
-    playback.file_open = true;
-
-    /*
-     * Флаг устанавливаем до prepare, чтобы close
-     * очистил и частично подготовленный декодер.
-     */
-    playback.decoder_active = true;
-
-    result = decoder_prepare();
-
-    if (result != FR_OK)
-    {
-        return finish_playback(
-            result,
-            AUDIO_PLAYBACK_ERROR
-        );
-    }
-
-    uint32_t sample_rate = 48000U;
-
-    if (playback.format == AUDIO_FORMAT_MP3)
-    {
-        sample_rate = mp3_decoder_get_sample_rate();
-    }
-    if(playback.format == AUDIO_FORMAT_WAV)
-    {
-        sample_rate = wav_decoder_get_sample_rate();
-    }
-
-    /*
-    * Проверка в начале audio_playback_start() уже гарантирует,
-    * что I2S свободен. Настраиваем частоту до подготовки TX.
-    */
-    if (i2s_set_sample_rate(sample_rate) != 0)
-    {
-        return finish_playback(
-            FR_NOT_READY,
-            AUDIO_PLAYBACK_ERROR
-        );
-    }
-
-    if (i2s_tx_prepare() != 0)
-    {
-        return finish_playback(
-            FR_NOT_READY,
-            AUDIO_PLAYBACK_ERROR
-        );
-    }
+    /* Ошибки самого тракта нельзя исправить заменой источника PCM. */
+    if (i2s_set_sample_rate(playback.sample_rate) != 0 || i2s_tx_prepare() != 0)
+        return finish_playback(FR_NOT_READY, AUDIO_PLAYBACK_ERROR);
 
     playback.owns_i2s = true;
     playback.state = AUDIO_PLAYBACK_PREFILL;
-
     return FR_OK;
 }
 
+FRESULT audio_playback_start(const TCHAR *filename)
+{
+    if (!sd_is_available()) return FR_NOT_READY;
+    return start_playback(filename, false);
+}
+
+FRESULT audio_playback_start_siren(const TCHAR *filename)
+{
+    return start_playback(filename, true);
+}
+
+static FRESULT read_source_pcm(uint8_t *dst, uint32_t capacity, audio_pcm_result_t *pcm)
+{
+    FRESULT result = decoder_read_pcm(dst, capacity, pcm);
+
+    if (result == FR_OK &&
+        (pcm->bytes > capacity || pcm->bytes % AUDIO_PCM_FRAME_BYTES != 0U))
+        result = FR_INT_ERR;
+
+    if (!playback.siren_mode || playback.format == AUDIO_FORMAT_SIREN) return result;
+
+    if (result != FR_OK)
+    {
+        /* Декодер мог частично записать данные до возврата ошибки.
+         * Перезаписываем только текущую порцию, ранее готовый PCM оставляем. */
+        switch_to_siren(result);
+        siren_read_pcm(dst, capacity, pcm);
+        return FR_OK;
+    }
+
+    if (pcm->bytes != 0U) playback.loop_has_pcm = true;
+    if (!pcm->end) return FR_OK;
+
+    /* Оба декодера при prepare возвращаются к началу файла.
+     * Для тревоги не передаём EOF в I2S и не перезапускаем кодек.
+     * Пустой файл не должен зациклить предварительное заполнение. */
+    pcm->end = false;
+    result = playback.loop_has_pcm ? decoder_prepare() : FR_INVALID_PARAMETER;
+    playback.loop_has_pcm = false;
+    if (result == FR_OK && decoder_sample_rate() != playback.sample_rate)
+        result = FR_INVALID_PARAMETER;
+
+    if (result != FR_OK)
+    {
+        switch_to_siren(result);
+        audio_pcm_result_t tail;
+        siren_read_pcm(dst + pcm->bytes, capacity - pcm->bytes, &tail);
+        pcm->bytes += tail.bytes;
+    }
+    return FR_OK;
+}
 
 FRESULT audio_playback_task(void)
 {
@@ -502,8 +556,12 @@ FRESULT audio_playback_task(void)
         return FR_OK;
     }
 
-    if (!sd_is_available())
-        return finish_playback(FR_NOT_READY, AUDIO_PLAYBACK_ERROR);
+    if (playback.format != AUDIO_FORMAT_SIREN && !sd_is_available())
+    {
+        if (!playback.siren_mode)
+            return finish_playback(FR_NOT_READY, AUDIO_PLAYBACK_ERROR);
+        switch_to_siren(FR_NOT_READY);
+    }
 
     if (i2s_tx_has_error())
     {
@@ -548,7 +606,7 @@ FRESULT audio_playback_task(void)
 
     audio_pcm_result_t pcm = {0};
 
-    result = decoder_read_pcm(
+    result = read_source_pcm(
         playback.destination + playback.written_bytes,
         capacity,
         &pcm
@@ -558,18 +616,6 @@ FRESULT audio_playback_task(void)
     {
         return finish_playback(
             result,
-            AUDIO_PLAYBACK_ERROR
-        );
-    }
-
-    /*
-     * Проверяем соблюдение контракта стратегии.
-     */
-    if (pcm.bytes > capacity ||
-        pcm.bytes % AUDIO_PCM_FRAME_BYTES != 0U)
-    {
-        return finish_playback(
-            FR_INT_ERR,
             AUDIO_PLAYBACK_ERROR
         );
     }

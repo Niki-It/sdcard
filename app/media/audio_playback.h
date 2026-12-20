@@ -7,7 +7,8 @@
 typedef enum
 {
     AUDIO_FORMAT_WAV = 0,
-    AUDIO_FORMAT_MP3
+    AUDIO_FORMAT_MP3,
+    AUDIO_FORMAT_SIREN
 } audio_format_t;
 
 typedef enum
@@ -29,6 +30,10 @@ typedef enum
  * Заполнение кольца выполняется через task.
  */
 FRESULT audio_playback_start(const TCHAR *filename);
+
+/* Циклическая тревога до audio_playback_stop(). NULL, ошибка файла или
+ * потеря SD переключают её на генератор без изменения режима пульта. */
+FRESULT audio_playback_start_siren(const TCHAR *filename);
 
 FRESULT audio_playback_task(void);
 

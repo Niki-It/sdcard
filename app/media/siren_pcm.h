@@ -7,8 +7,8 @@
 #define SINE_TABLE_SIZE     1200U
 #define SIREN_FREQ_MIN      600U
 #define SIREN_FREQ_MAX      1200U
-#define SIREN_RISE_MS       1000U
-#define SIREN_FALL_MS       2000U
+#define SIREN_RISE_MS       2500U
+#define SIREN_FALL_MS       2500U
 
 /* Моно PCM16 без дополнительного ослабления. Уровень ALERT / ACHTUNG
  * задаёт кодек при входе в режим. При смене источника он сохраняется. */

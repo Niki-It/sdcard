@@ -37,9 +37,8 @@
 #include "announce.h"
 #include "button_combo/source.h"
 
-
 /* ============================================================================
- * Прототипы внешних функций
+ * Результат обработки, режимы и события приложения
  * ========================================================================== */
 typedef enum
 {
@@ -47,57 +46,91 @@ typedef enum
     HANDLER_FINISHED,
     HANDLER_ERROR
 } handler_responce_t;
+
+typedef enum
+{
+    ALERT = 0,
+    ACHTUNG,
+    RECEIVE,
+    GGS1,
+    GGS2,
+    APB1,
+    APB2,
+    ANNOUNCE,
+    PHRASE,
+    RECORD,
+    MODE_COUNT
+} app_mode_t;
+
+/* Выбранный режим общий для двух пультов. Бит RECEIVE в active_modes
+ * показывает, открыт ли сейчас аудиотракт. */
+typedef enum
+{
+    RECEIVE_AUTO = 0,
+    RECEIVE_FORCED_ON,
+    RECEIVE_FORCED_OFF
+} receive_mode_t;
+
+/* События обрабатываются синхронно. Тип определяет поле параметров. */
 typedef enum
 {
     ALERT_TOGGLE = 0,
     ACHTUNG_PRESSED,
     ACHTUNG_RELEASED,
+
     TRK_PRESSED,
     TRK_RELEASED,
-    /* Выбор режима ПРМ. */
-    RECEIVE_SET_FORCED_OFF,
-    RECEIVE_SET_FORCED_ON,
-    RECEIVE_SET_AUTO,
-    /* Включение тракта и завершение по тайм-ауту. */
+
+    RECEIVE_SET,
     RECEIVE_START,
     RECEIVE_FINISHED,
-    GGS1_HOLD,
-    GGS2_HOLD,
-    APB1_HOLD,
-    APB2_HOLD,
-    GGS1_RELEASE,
-    GGS2_RELEASE,
-    APB1_RELEASE,
-    APB2_RELEASE,
-    AUTO_ANNOUNCE_1_TOGGLE,
-    AUTO_ANNOUNCE_2_TOGGLE,
+
+    TRANSMISSION_START,
+    TRANSMISSION_STOP,
+
+    AUTO_ANNOUNCE_TOGGLE,
+    AUTO_ANNOUNCE_FINISHED,
     ANNOUNCE_START,
     ANNOUNCE_FINISHED,
-    AUTO_ANNOUNCE_FINISHED,
-    ANNOUNCE_1_HOLD,
-    ANNOUNCE_2_HOLD,
-    ANNOUNCE_1_RELEASE,
-    ANNOUNCE_2_RELEASE,
-    PHRASE_1_PRM,
-    PHRASE_1_GGS1,
-    PHRASE_1_GGS2,
-    PHRASE_1_APB1,
-    PHRASE_1_APB2,
-    PHRASE_2_PRM,
-    PHRASE_2_GGS1,
-    PHRASE_2_GGS2,
-    PHRASE_2_APB1,
-    PHRASE_2_APB2,
+    ANNOUNCE_HOLD,
+    ANNOUNCE_RELEASE,
+
+    PHRASE_START,
     PHRASE_FINISHED,
     PHRASE_ERROR,
+
     RECORD_UNLOCK,
     RECORD_UNLOCK_EXPIRED,
     RECORD_CHECK_COMBINATION,
     RECORD_ERROR,
-    VOLUME_UP,
-    VOLUME_DOWN
-} app_event_t;
 
+    VOLUME_CHANGE
+} app_event_type_t;
+
+typedef struct
+{
+    app_event_type_t type;
+    source_t source;
+
+    union
+    {
+        int button;                 // F1/F2 или NO_BUTTON при проверке записи
+        receive_mode_t receive;     // RECEIVE_SET
+        app_mode_t transmission;    // TRANSMISSION_START, TRANSMISSION_STOP
+
+        struct
+        {
+            uint8_t number;
+            app_mode_t output;
+        } phrase;
+
+        struct
+        {
+            int button;
+            bool increase;
+        } volume;
+    };
+} app_event_t;
 
 /* ============================================================================
  * Прототипы функций
@@ -107,7 +140,7 @@ int main(void);
 void periph_init(void);
 void SysTick_Handler(void);
 
-/* Entry point for button combination events; implementation in main.c. */
+/* Обработка комбинации кнопок одного пульта. */
 void flush_combo(FlushContext context);
 
 /* Миллисекунды от SysTick; переполнение учитывается при вычитании. */

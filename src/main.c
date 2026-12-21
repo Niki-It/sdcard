@@ -42,6 +42,7 @@
 /* При старте: отказ при занятом канале или воспроизведение на свободных. */
 #define ANNOUNCE_START_REJECT_ALL       0U
 #define ANNOUNCE_START_USE_FREE         1U
+
 #ifndef ANNOUNCE_START_POLICY
 #define ANNOUNCE_START_POLICY           ANNOUNCE_START_REJECT_ALL
 #endif
@@ -49,6 +50,7 @@
 /* ГГС/АПБ могут освободить один канал. Фразе нужен весь плеер. */
 #define ANNOUNCE_INTERRUPT_STOP_ALL     0U
 #define ANNOUNCE_INTERRUPT_DROP_CHANNEL 1U
+
 #ifndef ANNOUNCE_INTERRUPT_POLICY
 #define ANNOUNCE_INTERRUPT_POLICY       ANNOUNCE_INTERRUPT_DROP_CHANNEL
 #endif
@@ -61,43 +63,29 @@
 /* Ручной ANNOUNCE: остановка после последнего файла или повтор до отпускания. */
 #define ANNOUNCE_MANUAL_STOP_AT_END      0U
 #define ANNOUNCE_MANUAL_LOOP             1U
+
 #ifndef ANNOUNCE_MANUAL_END_POLICY
 #define ANNOUNCE_MANUAL_END_POLICY       ANNOUNCE_MANUAL_LOOP
 #endif
 
-#if ANNOUNCE_MANUAL_END_POLICY != ANNOUNCE_MANUAL_STOP_AT_END && ANNOUNCE_MANUAL_END_POLICY != ANNOUNCE_MANUAL_LOOP
+#if ANNOUNCE_MANUAL_END_POLICY != ANNOUNCE_MANUAL_STOP_AT_END \
+    && ANNOUNCE_MANUAL_END_POLICY != ANNOUNCE_MANUAL_LOOP
 #error "Invalid ANNOUNCE_MANUAL_END_POLICY"
 #endif
 
-#if ANNOUNCE_START_POLICY != ANNOUNCE_START_REJECT_ALL && ANNOUNCE_START_POLICY != ANNOUNCE_START_USE_FREE
+#if ANNOUNCE_START_POLICY != ANNOUNCE_START_REJECT_ALL \
+    && ANNOUNCE_START_POLICY != ANNOUNCE_START_USE_FREE
 #error "Invalid ANNOUNCE_START_POLICY"
 #endif
 
-#if ANNOUNCE_INTERRUPT_POLICY != ANNOUNCE_INTERRUPT_STOP_ALL && ANNOUNCE_INTERRUPT_POLICY != ANNOUNCE_INTERRUPT_DROP_CHANNEL
+#if ANNOUNCE_INTERRUPT_POLICY != ANNOUNCE_INTERRUPT_STOP_ALL \
+    && ANNOUNCE_INTERRUPT_POLICY != ANNOUNCE_INTERRUPT_DROP_CHANNEL
 #error "Invalid ANNOUNCE_INTERRUPT_POLICY"
 #endif
 
 #define MODE_MASK(mode)             (UINT32_C(1) << (mode))
 #define NO_BUTTON                   (-1)
 #define NO_OUTPUT                   (-1)
-
-/* В C кнопка B_GGS из Python называется B_GGS1.
- * Привязка APB взята из Python: B_APB -> APB1, B_PRD -> APB2. */
-typedef enum
-{
-    ALERT = 0, ACHTUNG, RECEIVE, GGS1, GGS2, APB1, APB2,
-    ANNOUNCE, PHRASE, RECORD, 
-    MODE_COUNT
-} app_mode_t;
-
-/* Выбранный режим общий для двух пультов. Бит RECEIVE в active_modes
- * показывает, открыт ли сейчас аудиотракт. */
-typedef enum
-{
-    RECEIVE_AUTO = 0,
-    RECEIVE_FORCED_ON,
-    RECEIVE_FORCED_OFF
-} receive_mode_t;
 
 /* Удержание отслеживается на каждом пульте до отпускания ПРМ. */
 typedef enum
@@ -118,7 +106,9 @@ typedef enum
     VOLUME_ANNOUNCE = 5,
     VOLUME_PHRASE_1 = 6,
     VOLUME_PHRASE_2 = 7,
-    VOLUME_ALERT, VOLUME_ACHTUNG, VOLUME_COUNT
+    VOLUME_ALERT,
+    VOLUME_ACHTUNG,
+    VOLUME_COUNT
 } volume_target_t;
 
 /* Логические линии не зависят от нумерации отдельных микросхем. */
@@ -177,75 +167,88 @@ typedef struct
 
 typedef struct
 {
-    // состояние машины
+    // Активные режимы и их владельцы
     uint32_t active_modes;
     mode_params_t modes[MODE_COUNT];
-    // кнопки trk и achtung
+
+    // Входы TRK и ACHTUNG
     bool last_achtung;
     bool last_trk;
-    // режим receive
+
+    // Приём
     receive_mode_t receive_mode;
     prm_hold_t prm_hold[2];
     bool receive_start_failed;
     uint32_t receive_timeout_started_ms;
-    // режим announce
+
+    // Объявления
     bool auto_announce_1;
     bool auto_announce_2;
     announce_sequence_t auto_announce_sequence;
     announce_sequence_t manual_announce_sequence;
     audio_file_t auto_announce_file;
     audio_file_t manual_announce_file;
-    bool auto_announce_file_ready;
+
     bool auto_announce_waiting;
     uint32_t auto_announce_wait_started_ms;
     uint32_t auto_announce_wait_ms;
+
     bool manual_announce_waiting;
     uint32_t manual_announce_wait_started_ms;
     uint32_t manual_announce_wait_ms;
+
     uint8_t announce_channels;
     bool announce_audio_running;
     int announce_button;
-    // режим фразы
+
+    // Воспроизведение фразы
     uint8_t phrase_number;
     int phrase_output;
     uint8_t phrase_channel;
-    // режим записи
+
+    // Запись
     bool unlock_record;
     uint32_t unlock_record_started_ms;
     int record_button;
     bool record_invalid;
     bool record_storage_locked;
-    // громкость
+
+    // Громкость
     uint8_t volume[VOLUME_COUNT]; /* Код ослабления без D7. */
 } app_runtime_t;
 
-static const char *const mode_names[MODE_COUNT] = {
+static const char *const mode_names[MODE_COUNT] =
+{
     "ALERT", "ACHTUNG", "RECEIVE", "GGS1", "GGS2", "APB1", "APB2",
     "ANNOUNCE", "PHRASE", "RECORD"
 };
 
 // Пины с антидребезгом
-typedef enum {
+typedef enum
+{
     DEBOUNCE_INPUT_ACHTUNG,
     DEBOUNCE_INPUT_TRK,
     DEBOUNCE_INPUT_COUNT
 } debounce_input_t;
 
-static pin_debounce_t debounced_pins[DEBOUNCE_INPUT_COUNT] = {
-    [DEBOUNCE_INPUT_ACHTUNG] = {
+static pin_debounce_t debounced_pins[DEBOUNCE_INPUT_COUNT] =
+{
+    [DEBOUNCE_INPUT_ACHTUNG] =
+    {
         .port = GPIOC,
         .pin = LL_GPIO_PIN_15,
         .threshold = ACHTUNG_DEBOUNCE_THRESHOLD,
         .raw_state = 1,
         .state = 1
     },
-    [DEBOUNCE_INPUT_TRK] = {
+    [DEBOUNCE_INPUT_TRK] =
+    {
         .port = GPIOC,
         .pin = LL_GPIO_PIN_13,
         .threshold = TRK_DEBOUNCE_THRESHOLD,
         .raw_state = 1,
         .state = 1
-     }
+    }
 };
 
 // Отсчитывает миллисекунды
@@ -254,7 +257,7 @@ volatile uint32_t uptime_ms = 0;
 static app_runtime_t app;
 static settings_t settings;
 
-static void process_state_event(app_event_t event, source_t source, int button);
+static void process_state_event(app_event_t event);
 static void process_state_logic(void);
 static void process_achtung_button(void);
 static void process_trk_button(void);
@@ -266,6 +269,7 @@ static uint16_t phrase_led_mask(uint8_t number, app_mode_t output);
 static void app_runtime_init(void)
 {
     memset(&app, 0, sizeof(app));
+
     app.active_modes = INITIAL_ACTIVE_MODES;
     app.last_achtung = ACHTUNG_INITIAL_LEVEL;
     app.last_trk = TRK_INITIAL_LEVEL;
@@ -273,9 +277,9 @@ static void app_runtime_init(void)
     app.announce_button = NO_BUTTON;
     app.record_button = NO_BUTTON;
     app.phrase_output = NO_OUTPUT;
+
     for (unsigned i = 0; i < MODE_COUNT; ++i)
         app.modes[i].source = OUTSOURCE;
-
 }
 
 /* Проверка интервала безопасна при переполнении uint32_t uptime_ms.
@@ -294,9 +298,11 @@ int main(void)
 
     IWDG_Init();
     periph_init();
+
     fs_unit(true);
     settings = settings_read();
     app.record_storage_locked = !record_files_recover() && sd_is_available();
+
     tusb_init();
     printf("Firmware started v1.0\n");
 
@@ -304,10 +310,10 @@ int main(void)
     {
         tud_disconnect();
     }
+
     aic3104_init();
     aic3104_init_clocking();
     volume_init();
-
 
     i2s_dma_init();
     debounce_init(debounced_pins, DEBOUNCE_INPUT_COUNT, DEBOUNCE_PERIOD_MS);
@@ -322,8 +328,10 @@ int main(void)
         LedBlink_Update(uptime_ms);
         pin_polling();
         debounce_process(uptime_ms);
+
         if (!audio_playback_is_file_open() && !wav_recording_is_open())
             fs_poll(uptime_ms);
+
         process_achtung_button();
         process_trk_button();
 
@@ -335,12 +343,12 @@ int main(void)
         process_state_logic();
         update_indication();
         tud_task();
-        
+
         IWDT_Feed();
     }
 }
 
-// Инициализация переиферии
+// Инициализация периферии
 void periph_init(void)
 {
     /* Отладочный журнал и системное тактирование. */
@@ -399,30 +407,50 @@ static bool mode_is_active(app_mode_t mode)
 // mode_policy.c — правила допуска и вытеснения. Аппаратных вызовов здесь нет.
 typedef enum
 {
-    GROUP_ACHTUNG, GROUP_ALERT, GROUP_TX, GROUP_RX, GROUP_RECORD,
-    GROUP_PHRASE, GROUP_ANNOUNCE, GROUP_COUNT
+    GROUP_ACHTUNG,
+    GROUP_ALERT,
+    GROUP_TX,
+    GROUP_RX,
+    GROUP_RECORD,
+    GROUP_PHRASE,
+    GROUP_ANNOUNCE,
+    GROUP_COUNT
 } mode_group_t;
 
-static const mode_group_t mode_group[MODE_COUNT] = {
-    [ACHTUNG] = GROUP_ACHTUNG, [ALERT] = GROUP_ALERT,
-    [GGS1] = GROUP_TX, [GGS2] = GROUP_TX, [APB1] = GROUP_TX, [APB2] = GROUP_TX,
-    [RECEIVE] = GROUP_RX, [RECORD] = GROUP_RECORD,
-    [PHRASE] = GROUP_PHRASE, [ANNOUNCE] = GROUP_ANNOUNCE
+static const mode_group_t mode_group[MODE_COUNT] =
+{
+    [ACHTUNG] = GROUP_ACHTUNG,
+    [ALERT] = GROUP_ALERT,
+    [GGS1] = GROUP_TX,
+    [GGS2] = GROUP_TX,
+    [APB1] = GROUP_TX,
+    [APB2] = GROUP_TX,
+    [RECEIVE] = GROUP_RX,
+    [RECORD] = GROUP_RECORD,
+    [PHRASE] = GROUP_PHRASE,
+    [ANNOUNCE] = GROUP_ANNOUNCE
 };
 
 typedef enum
 {
-    RULE_DENY = 0, RULE_KEEP, RULE_STOP,
-    RULE_DENY_SHARED, RULE_STOP_SHARED,  // Конфликт только на общем канале
-    RULE_START_ANN,                     // ANNOUNCE_START_POLICY
-    RULE_INTERRUPT_ANN                  // ANNOUNCE_INTERRUPT_POLICY
+    RULE_DENY = 0,
+    RULE_KEEP,
+    RULE_STOP,
+
+    // Конфликт только на общем канале
+    RULE_DENY_SHARED,
+    RULE_STOP_SHARED,
+
+    RULE_START_ANN,      // ANNOUNCE_START_POLICY
+    RULE_INTERRUPT_ANN   // ANNOUNCE_INTERRUPT_POLICY
 } conflict_rule_t;
 
 /* Строка — запрос, столбец — активная группа. Направление задаёт приоритет.
  * Передачи на разных линиях независимы. У PHRASE и ANNOUNCE один плеер
  * даже при разных выходах. Повторный запуск не меняет владельца. */
-static const uint8_t conflict_rules[GROUP_COUNT][GROUP_COUNT] = {
-    //                  ACHTUNG     ALERT      TX                RX                RECORD     PHRASE            ANNOUNCE
+static const uint8_t conflict_rules[GROUP_COUNT][GROUP_COUNT] =
+{
+    //                  ACHTUNG    ALERT      TX                RX                RECORD     PHRASE            ANNOUNCE
     [GROUP_ACHTUNG]  = {RULE_DENY, RULE_STOP, RULE_STOP,        RULE_STOP,        RULE_STOP, RULE_STOP,        RULE_STOP},
     [GROUP_ALERT]    = {RULE_DENY, RULE_DENY, RULE_STOP,        RULE_STOP,        RULE_STOP, RULE_STOP,        RULE_STOP},
     [GROUP_TX]       = {RULE_DENY, RULE_DENY, RULE_DENY_SHARED, RULE_STOP,        RULE_STOP, RULE_STOP_SHARED, RULE_INTERRUPT_ANN},
@@ -453,8 +481,11 @@ _Static_assert(MODE_COUNT <= 32, "active_modes must fit in uint32_t");
 
 static uint8_t output_channels(app_mode_t output)
 {
-    if (output == RECEIVE) return CHANNEL_PRM;
+    if (output == RECEIVE)
+        return CHANNEL_PRM;
+
     const transmission_line_config_t *line = transmission_line_for_mode(output);
+
     return line != NULL ? line->channel_mask : 0U;
 }
 
@@ -462,79 +493,121 @@ static uint8_t requested_channels(const mode_request_t *request)
 {
     switch (request->mode)
     {
-        case ALERT:    return ALERT_CHANNELS;
-        case ACHTUNG:  return ACHTUNG_CHANNELS;
-        case ANNOUNCE: return ANNOUNCE_CHANNELS & (CHANNEL_1 | CHANNEL_2);
-        case PHRASE:   return output_channels(request->phrase_output);
-        case RECORD:   return 0U;  // Эксклюзивный режим без выходных каналов
-        default:       return output_channels(request->mode);
+        case ALERT:
+            return ALERT_CHANNELS;
+
+        case ACHTUNG:
+            return ACHTUNG_CHANNELS;
+
+        case ANNOUNCE:
+            return ANNOUNCE_CHANNELS & (CHANNEL_1 | CHANNEL_2);
+
+        case PHRASE:
+            return output_channels(request->phrase_output);
+
+        case RECORD:
+            return 0U;  // Эксклюзивный режим без выходных каналов
+
+        default:
+            return output_channels(request->mode);
     }
 }
 
 static uint8_t active_channels(const app_runtime_t *state, app_mode_t active)
 {
-    if (active == PHRASE) return state->phrase_channel;
-    if (active == ANNOUNCE) return state->announce_channels;
+    if (active == PHRASE)
+        return state->phrase_channel;
+
+    if (active == ANNOUNCE)
+        return state->announce_channels;
+
     return output_channels(active);
 }
 
 /* Любой отказ отбрасывает весь план, включая уже намеченные остановки. */
-static transition_plan_t resolve_conflicts(const app_runtime_t *state, const mode_request_t *request)
+static transition_plan_t resolve_conflicts(
+    const app_runtime_t *state,
+    const mode_request_t *request
+)
 {
     const transition_plan_t denied = {0};
-    if ((unsigned)request->mode >= MODE_COUNT) return denied;
+
+    if ((unsigned)request->mode >= MODE_COUNT)
+        return denied;
 
     const mode_group_t incoming = mode_group[request->mode];
-    transition_plan_t plan = {
+    transition_plan_t plan =
+    {
         .start_channels = requested_channels(request),
         .remaining_announce_channels = state->announce_channels
     };
-    if (plan.start_channels == 0U && request->mode != RECORD) return denied;
+
+    if (plan.start_channels == 0U && request->mode != RECORD)
+        return denied;
 
     for (app_mode_t active = ALERT; active < MODE_COUNT; ++active)
     {
-        if ((state->active_modes & MODE_MASK(active)) == 0U) continue;
+        if ((state->active_modes & MODE_MASK(active)) == 0U)
+            continue;
+
         const conflict_rule_t rule = conflict_rules[incoming][mode_group[active]];
         const uint8_t shared = plan.start_channels & active_channels(state, active);
+
         switch (rule)
         {
             case RULE_KEEP:
                 break;
+
             case RULE_STOP:
                 plan.stop_modes |= MODE_MASK(active);
                 break;
+
             case RULE_DENY_SHARED:
-                if (shared != 0U) return denied;
+                if (shared != 0U)
+                    return denied;
                 break;
+
             case RULE_STOP_SHARED:
                 if (shared != 0U)
                     plan.stop_modes |= MODE_MASK(active);
                 break;
+
             case RULE_START_ANN:
                 if (shared != 0U)
                 {
-                    if (ANNOUNCE_START_POLICY == ANNOUNCE_START_REJECT_ALL) return denied;
+                    if (ANNOUNCE_START_POLICY == ANNOUNCE_START_REJECT_ALL)
+                        return denied;
+
                     plan.start_channels &= (uint8_t)~shared;
-                    if (plan.start_channels == 0U) return denied;
+
+                    if (plan.start_channels == 0U)
+                        return denied;
                 }
                 break;
+
             case RULE_INTERRUPT_ANN:
                 if (shared != 0U)
                 {
                     plan.remaining_announce_channels &= (uint8_t)~shared;
-                    if (ANNOUNCE_INTERRUPT_POLICY == ANNOUNCE_INTERRUPT_STOP_ALL ||
-                        plan.remaining_announce_channels == 0U)
+
+                    if (ANNOUNCE_INTERRUPT_POLICY == ANNOUNCE_INTERRUPT_STOP_ALL
+                        || plan.remaining_announce_channels == 0U
+                    )
                         plan.stop_modes |= MODE_MASK(ANNOUNCE);
                 }
                 break;
+
             case RULE_DENY:
             default:
                 return denied;
         }
     }
 
-    if (plan.stop_modes & MODE_MASK(ANNOUNCE)) plan.remaining_announce_channels = 0U;
+    if (plan.stop_modes & MODE_MASK(ANNOUNCE))
+        plan.remaining_announce_channels = 0U;
+
     plan.allowed = true;
+
     return plan;
 }
 
@@ -542,8 +615,14 @@ static transition_plan_t resolve_conflicts(const app_runtime_t *state, const mod
 /* Только действия входа/выхода. Условия допуска находятся в диспетчере. */
 static void activate_mode(app_mode_t mode, source_t source, bool is_holding)
 {
-    app.modes[mode] = (mode_params_t){.source = source, .is_holding = is_holding};
+    app.modes[mode] = (mode_params_t)
+    {
+        .source = source,
+        .is_holding = is_holding
+    };
+
     app.active_modes |= MODE_MASK(mode);
+
     printf("START %s: source=%u holding=%u\r\n", mode_names[mode],
            (unsigned)source, (unsigned)is_holding);
 }
@@ -558,8 +637,8 @@ static void activate_file_mode(app_mode_t mode, source_t source, bool is_holding
 
 static bool sd_minimum_active(app_mode_t mode)
 {
-    return app.modes[mode].started_without_sd &&
-           !interval_expired(uptime_ms, app.modes[mode].started_ms, SD_MISSING_MODE_TIME_MS);
+    return app.modes[mode].started_without_sd
+        && !interval_expired(uptime_ms, app.modes[mode].started_ms, SD_MISSING_MODE_TIME_MS);
 }
 
 static handler_responce_t process_without_sd(app_mode_t mode)
@@ -570,7 +649,11 @@ static handler_responce_t process_without_sd(app_mode_t mode)
 static void deactivate_mode(app_mode_t mode)
 {
     app.active_modes &= ~MODE_MASK(mode);
-    app.modes[mode] = (mode_params_t){.source = OUTSOURCE};
+    app.modes[mode] = (mode_params_t)
+    {
+        .source = OUTSOURCE
+    };
+
     printf("END %s\r\n", mode_names[mode]);
 }
 
@@ -580,10 +663,12 @@ static void deactivate_mode(app_mode_t mode)
     VOLUME_FILE_BASE_DB > 0 || VOLUME_FILE_BASE_DB < -58
 #error "Invalid volume settings"
 #endif
+
 #if (2 * VOLUME_STEP_DB * VOLUME_STEP_COUNT) > AIC3104_VOLUME_MAX_CODE || \
     (2 * (VOLUME_STEP_DB * VOLUME_STEP_COUNT - VOLUME_FILE_BASE_DB)) > AIC3104_VOLUME_MAX_CODE
 #error "Volume range exceeds codec non-mute codes 0..117"
 #endif
+
 #if PHRASE_VOLUME_POLICY != 0 && PHRASE_VOLUME_POLICY != 1
 #error "PHRASE_VOLUME_POLICY must be 0 or 1"
 #endif
@@ -599,9 +684,11 @@ static void deactivate_mode(app_mode_t mode)
 
 static bool volume_is_file(volume_target_t target)
 {
-    return target == VOLUME_ANNOUNCE ||
-           target == VOLUME_PHRASE_1 || target == VOLUME_PHRASE_2 ||
-           target == VOLUME_ALERT || target == VOLUME_ACHTUNG;
+    return target == VOLUME_ANNOUNCE
+        || target == VOLUME_PHRASE_1
+        || target == VOLUME_PHRASE_2
+        || target == VOLUME_ALERT
+        || target == VOLUME_ACHTUNG;
 }
 
 /* Проценты -> целые дБ -> аппаратный код ослабления. */
@@ -631,23 +718,37 @@ static uint8_t volume_percent_to_code(uint8_t percent, bool file_playback)
 static void volume_init(void)
 {
     const bool ready = EEPROM_Init() == EEPROM_OK;
-    if (!ready) printf("EEPROM INIT ERROR\r\n");
+
+    if (!ready)
+        printf("EEPROM INIT ERROR\r\n");
 
     for (unsigned i = 0; i < VOLUME_ALERT; ++i)
     {
         const uint32_t base = volume_is_file((volume_target_t)i) ? VOLUME_FILE_BASE_CODE : 0U;
         uint32_t code;
+
         app.volume[i] = (uint8_t)(base + VOLUME_RANGE_CODE);
+
 #if PHRASE_VOLUME_POLICY == 0
         /* Для фраз используется громкость канала. */
-        if (i == VOLUME_PHRASE_1 || i == VOLUME_PHRASE_2) continue;
+        if (i == VOLUME_PHRASE_1 || i == VOLUME_PHRASE_2)
+            continue;
 #endif
-        if (!ready) continue;
+
+        if (!ready)
+            continue;
+
         EEPROM_Status_t status = EEPROM_Read((uint16_t)i, &code);
-        if (status == EEPROM_EMPTY) continue;
+
+        if (status == EEPROM_EMPTY)
+            continue;
+
         /* Проверяем все 32 бита до приведения к коду AIC3104. */
-        if (status == EEPROM_OK && code >= base && code <= base + VOLUME_RANGE_CODE &&
-            (code - base) % VOLUME_STEP_CODE == 0U)
+        if (status == EEPROM_OK
+            && code >= base
+            && code <= base + VOLUME_RANGE_CODE
+            && (code - base) % VOLUME_STEP_CODE == 0U
+        )
             app.volume[i] = (uint8_t)code;
         else
             printf("EEPROM INVALID VOLUME: target=%u\r\n", i);
@@ -683,7 +784,7 @@ static void playback_set_amplifiers(uint8_t channels, bool enabled)
     }
 }
 
-/* hardware используется только при enabled == true; при остановке передаём 0U. */
+/* При включении передаём код громкости, при остановке — 0U. */
 static void playback_set_i2s(uint8_t channels, bool enabled, uint8_t hardware)
 {
     for (unsigned i = 0U; i < TRANSMISSION_LINE_COUNT; ++i)
@@ -709,6 +810,7 @@ static void playback_set_i2s(uint8_t channels, bool enabled, uint8_t hardware)
 static void restore_usb(bool unresolved)
 {
     app.record_storage_locked = sd_is_available() && unresolved;
+
     if (app.record_storage_locked)
         printf("SD: unresolved file state, USB remains disconnected\r\n");
     else
@@ -729,13 +831,18 @@ static void playback_start_mode(
 )
 {
     /* Тревога всегда занимает реальный тракт, даже без SD. */
-    bool use_file = sd_is_available() && !app.record_storage_locked &&
-                    filename != NULL && filename[0] != '\0';
-    if (use_file) tud_disconnect();
+    bool use_file = sd_is_available()
+        && !app.record_storage_locked
+        && filename != NULL
+        && filename[0] != '\0';
+
+    if (use_file)
+        tud_disconnect();
 
     for (unsigned i = 0U; i < TRANSMISSION_LINE_COUNT; ++i)
     {
         const transmission_line_config_t *line = &transmission_lines[i];
+
         if (playback_line_enabled(line, channels))
             swich_relay(line->relay_number, GGS);
     }
@@ -746,6 +853,7 @@ static void playback_start_mode(
     playback_set_i2s(channels, true, hardware);
 
     FRESULT result = audio_playback_start_siren(use_file ? filename : NULL);
+
     if (result != FR_OK)
     {
         printf("%s START ERROR: %d\r\n", mode_names[mode], (int)result);
@@ -754,7 +862,9 @@ static void playback_start_mode(
         return;
     }
 
-    if (use_file && !audio_playback_is_file_open()) playback_restore_usb();
+    if (use_file && !audio_playback_is_file_open())
+        playback_restore_usb();
+
     playback_set_amplifiers(channels, true);
     activate_mode(mode, source, false);
 }
@@ -802,15 +912,17 @@ static void end_achtung(void)
 
 static bool receive_requested(void)
 {
-    return app.receive_mode == RECEIVE_FORCED_ON ||
-           (app.receive_mode == RECEIVE_AUTO && !app.last_trk);
+    return app.receive_mode == RECEIVE_FORCED_ON
+        || (app.receive_mode == RECEIVE_AUTO && !app.last_trk);
 }
 
 static void start_receive(void)
 {
     mute_oper();
-    /* Third physical input: X2 (X0/X1 are the two remotes). */
+
+    /* Вход TRK подключён к X2, пульты подключены к X0 и X1. */
     switch_mux(SIG_TRK);
+
     if (!aic3104_line1lp_right_lop_bypass(app.volume[VOLUME_RECEIVE]))
     {
         /* Повторяем настройку только по новой команде или сигналу TRK. */
@@ -818,6 +930,7 @@ static void start_receive(void)
         printf("RECEIVE: codec setup failed\r\n");
         return;
     }
+
     /* Источник звука — TRK. Тракт общий для обоих пультов. */
     activate_mode(RECEIVE, OUTSOURCE, false);
     unmute_oper();
@@ -835,29 +948,44 @@ static volume_target_t transmission_volume_target(app_mode_t mode)
 {
     switch (mode)
     {
-        case GGS1: return VOLUME_GGS1;
-        case GGS2: return VOLUME_GGS2;
-        case APB1: return VOLUME_APB1;
-        default: return VOLUME_APB2; /* Вызывается только для ГГС/АПБ. */
+        case GGS1:
+            return VOLUME_GGS1;
+
+        case GGS2:
+            return VOLUME_GGS2;
+
+        case APB1:
+            return VOLUME_APB1;
+
+        default:
+            return VOLUME_APB2; /* Вызывается только для ГГС/АПБ. */
     }
 }
-
 
 static uint16_t transmission_led_for_mode(app_mode_t mode)
 {
     switch (mode)
     {
-        case GGS1: return LED_GGS1;
-        case GGS2: return LED_GGS2;
-        case APB1: return LED_APB;
-        case APB2: return LED_PRD;
-        default:   return 0U;
+        case GGS1:
+            return LED_GGS1;
+
+        case GGS2:
+            return LED_GGS2;
+
+        case APB1:
+            return LED_APB;
+
+        case APB2:
+            return LED_PRD;
+
+        default:
+            return 0U;
     }
 }
+
 static void start_transmission(app_mode_t mode, source_t source)
 {
     const transmission_line_config_t *line = transmission_line_for_mode(mode);
-
     mux_channel_t input = source == REMOTE_1 ? MUX_CHANNEL_X0 : MUX_CHANNEL_X1;
 
     mux_select(line->mux_number, input);
@@ -871,34 +999,35 @@ static void start_transmission(app_mode_t mode, source_t source)
 static void end_transmission(app_mode_t mode)
 {
     const transmission_line_config_t *line = transmission_line_for_mode(mode);
-
     line->stop_bypass();
     mute_amplifier(line->amplifier_channel);
 
     deactivate_mode(mode);
 }
+
 static void set_auto_announce_1(bool enabled)
 {
     app.auto_announce_1 = enabled;
-
     printf("AUTO_ANNOUNCE_1: %u\r\n", (unsigned)enabled);
 }
 
 static void set_auto_announce_2(bool enabled)
 {
     app.auto_announce_2 = enabled;
-
     printf("AUTO_ANNOUNCE_2: %u\r\n", (unsigned)enabled);
 }
+
 static void reset_auto_announce_sequence(void)
 {
     announce_folder_t folder = ANNOUNCE_FOLDER_BOTH;
 
-    if (app.auto_announce_1 && !app.auto_announce_2) folder = ANNOUNCE_FOLDER_1;
-    if (!app.auto_announce_1 && app.auto_announce_2) folder = ANNOUNCE_FOLDER_2;
+    if (app.auto_announce_1 && !app.auto_announce_2)
+        folder = ANNOUNCE_FOLDER_1;
+
+    if (!app.auto_announce_1 && app.auto_announce_2)
+        folder = ANNOUNCE_FOLDER_2;
 
     announce_sequence_reset(&app.auto_announce_sequence, folder, ANNOUNCE3_ORDER, true);
-    app.auto_announce_file_ready = false;
     app.auto_announce_waiting = false;
     app.auto_announce_wait_started_ms = 0U;
     app.auto_announce_wait_ms = 0U;
@@ -906,14 +1035,17 @@ static void reset_auto_announce_sequence(void)
 
 static void disable_auto_announce(void)
 {
-    if (app.auto_announce_1) set_auto_announce_1(false);
-    if (app.auto_announce_2) set_auto_announce_2(false);
+    if (app.auto_announce_1)
+        set_auto_announce_1(false);
+
+    if (app.auto_announce_2)
+        set_auto_announce_2(false);
+
     reset_auto_announce_sequence();
 }
 
 static void start_auto_announce_delay(void)
 {
-    app.auto_announce_file_ready = false;
     app.auto_announce_waiting = true;
     app.auto_announce_wait_started_ms = uptime_ms;
     app.auto_announce_wait_ms = (uint32_t)app.auto_announce_file.delay * 1000U;
@@ -970,12 +1102,14 @@ static FRESULT play_announce_file(const audio_file_t *file, uint8_t channels)
 
         playback_set_i2s(channels, false, 0U);
         printf("ANNOUNCE PLAYBACK ERROR: %s (%d)\r\n", file->pathfile, (int)result);
+
         return result;
     }
 
     app.announce_audio_running = true;
     playback_set_amplifiers(channels, true);
     printf("ANNOUNCE PLAYBACK START: %s\r\n", file->pathfile);
+
     return FR_OK;
 }
 
@@ -983,11 +1117,17 @@ static uint16_t announce_led_mask(int button, uint8_t channels)
 {
     uint16_t mask = 0U;
 
-    if (button == B_F1) mask |= LED_F1;
-    if (button == B_F2) mask |= LED_F2;
+    if (button == B_F1)
+        mask |= LED_F1;
 
-    if (channels & CHANNEL_1) mask |= LED_GGS1;
-    if (channels & CHANNEL_2) mask |= LED_GGS2;
+    if (button == B_F2)
+        mask |= LED_F2;
+
+    if (channels & CHANNEL_1)
+        mask |= LED_GGS1;
+
+    if (channels & CHANNEL_2)
+        mask |= LED_GGS2;
 
     return mask;
 }
@@ -996,18 +1136,24 @@ static void end_announce(void)
 {
     bool automatic = app.modes[ANNOUNCE].source == OUTSOURCE;
     bool silent = app.modes[ANNOUNCE].started_without_sd;
-    if (!silent) stop_announce_audio();
+
+    if (!silent)
+        stop_announce_audio();
 
     deactivate_mode(ANNOUNCE);
     app.announce_channels = 0U;
     app.announce_button = NO_BUTTON;
     app.manual_announce_waiting = false;
-    if (!silent) playback_restore_usb();
+
+    if (!silent)
+        playback_restore_usb();
 
     if (automatic && (app.auto_announce_1 || app.auto_announce_2))
     {
-        if (sd_is_available()) start_auto_announce_delay();
-        else disable_auto_announce();
+        if (sd_is_available())
+            start_auto_announce_delay();
+        else
+            disable_auto_announce();
     }
 }
 
@@ -1058,22 +1204,28 @@ static volume_target_t phrase_volume_target(uint8_t number, app_mode_t output)
 
 static bool start_phrase(source_t source, uint8_t number, app_mode_t output, uint8_t channel)
 {
-    if (number != 1U && number != 2U) return false;
+    if (number != 1U && number != 2U)
+        return false;
+
     bool oper = channel == CHANNEL_PRM;
     const transmission_line_config_t *line = transmission_line_for_mode(output);
 
     if (oper)
     {
-        if (output != RECEIVE) return false;
+        if (output != RECEIVE)
+            return false;
     }
-    else if (line == NULL || line->channel_mask != channel) return false;
+    else if (line == NULL || line->channel_mask != channel)
+        return false;
 
     if (sd_is_available())
     {
-        if (app.record_storage_locked) return false;
+        if (app.record_storage_locked)
+            return false;
 
         const char *filename = record_files[number - 1U].filename;
         uint8_t hardware = app.volume[phrase_volume_target(number, output)];
+
 #if PHRASE_VOLUME_POLICY == 0
         hardware += VOLUME_FILE_BASE_CODE;
 #endif
@@ -1088,6 +1240,7 @@ static bool start_phrase(source_t source, uint8_t number, app_mode_t output, uin
             {
                 printf("PHRASE OPER: codec setup failed\r\n");
                 playback_restore_usb();
+
                 return false;
             }
         }
@@ -1103,17 +1256,25 @@ static bool start_phrase(source_t source, uint8_t number, app_mode_t output, uin
         if (result != FR_OK)
         {
             printf("PHRASE START ERROR: %s (%d)\r\n", filename, (int)result);
-            if (audio_playback_is_file_open()) audio_playback_stop();
 
-            if (oper) aic3104_i2s_right_lop_stop();
-            else line->stop_i2s();
+            if (audio_playback_is_file_open())
+                audio_playback_stop();
+
+            if (oper)
+                aic3104_i2s_right_lop_stop();
+            else
+                line->stop_i2s();
 
             playback_restore_usb();
+
             return false;
         }
 
-        if (oper) unmute_oper();
-        else unmute_amplifiers(line->amplifier_channel);
+        if (oper)
+            unmute_oper();
+        else
+            unmute_amplifiers(line->amplifier_channel);
+
         printf("PHRASE START: %s, output=%s\r\n", filename, oper ? "OPER" : mode_names[output]);
     }
 
@@ -1121,19 +1282,24 @@ static bool start_phrase(source_t source, uint8_t number, app_mode_t output, uin
     app.phrase_output = (int)output;
     app.phrase_channel = channel;
     activate_file_mode(PHRASE, source, false);
+
     return true;
 }
+
 static void end_phrase(void)
 {
     if (!app.modes[PHRASE].started_without_sd && app.phrase_output != NO_OUTPUT)
     {
         bool oper = app.phrase_channel == CHANNEL_PRM;
-        const transmission_line_config_t *line = transmission_line_for_mode((app_mode_t)app.phrase_output);
+        const transmission_line_config_t *line =
+            transmission_line_for_mode((app_mode_t)app.phrase_output);
 
         if (oper || line != NULL)
         {
-            if (oper) mute_oper();
-            else mute_amplifier(line->amplifier_channel);
+            if (oper)
+                mute_oper();
+            else
+                mute_amplifier(line->amplifier_channel);
 
             FRESULT result = audio_playback_stop();
 
@@ -1142,8 +1308,10 @@ static void end_phrase(void)
                 printf("PHRASE STOP ERROR: %d\r\n", (int)result);
             }
 
-            if (oper) aic3104_i2s_right_lop_stop();
-            else line->stop_i2s();
+            if (oper)
+                aic3104_i2s_right_lop_stop();
+            else
+                line->stop_i2s();
 
             playback_restore_usb();
         }
@@ -1154,6 +1322,7 @@ static void end_phrase(void)
     app.phrase_output = NO_OUTPUT;
     app.phrase_channel = 0U;
 }
+
 static void enable_record_unlock(void)
 {
     app.unlock_record = true;
@@ -1161,6 +1330,7 @@ static void enable_record_unlock(void)
 
     printf("UNLOCK_RECORD: on\r\n");
 }
+
 static void clear_record_unlock(const char *reason)
 {
     app.unlock_record = false;
@@ -1171,8 +1341,12 @@ static void clear_record_unlock(const char *reason)
 
 static const record_file_paths_t *record_paths_for_button(int button)
 {
-    if (button == B_F1) return &record_files[0];
-    if (button == B_F2) return &record_files[1];
+    if (button == B_F1)
+        return &record_files[0];
+
+    if (button == B_F2)
+        return &record_files[1];
+
     return NULL;
 }
 
@@ -1180,17 +1354,22 @@ static bool start_record(source_t source, int button)
 {
     const record_file_paths_t *paths = record_paths_for_button(button);
     bool available = sd_is_available();
-    if (paths == NULL || (available && app.record_storage_locked)) return false;
+
+    if (paths == NULL || (available && app.record_storage_locked))
+        return false;
 
     clear_record_unlock("consumed");
+
     if (available)
     {
         tud_disconnect();
         FRESULT result = record_recover_file(paths);
+
         if (result != FR_OK)
         {
             printf("RECORD RECOVERY ERROR: %d\r\n", (int)result);
             restore_usb(true);
+
             return false;
         }
 
@@ -1202,21 +1381,27 @@ static bool start_record(source_t source, int button)
         aic3104_line1lp_i2s();
 
         result = wav_recording_start(paths->temporary);
+
         if (result != FR_OK)
         {
             printf("RECORD START ERROR: %s (%d)\r\n", paths->temporary, (int)result);
             bool unresolved = wav_recording_is_open();
+
             if (!unresolved && sd_is_available())
                 unresolved = record_discard_file(paths) != FR_OK;
+
             restore_usb(unresolved);
+
             return false;
         }
+
         printf("RECORD START: %s\r\n", paths->temporary);
     }
 
     app.record_button = button;
     app.record_invalid = false;
     activate_file_mode(RECORD, source, true);
+
     return true;
 }
 
@@ -1227,7 +1412,6 @@ static void invalidate_record(void)
     app.record_invalid = true;
     printf("RECORD: invalid\r\n");
 #endif
-
 }
 
 static void end_record(bool invalid)
@@ -1237,6 +1421,7 @@ static void end_record(bool invalid)
         const record_file_paths_t *paths = record_paths_for_button(app.record_button);
         invalid = invalid || !sd_is_available();
         FRESULT result = invalid ? wav_recording_abort() : wav_recording_end();
+
         if (result != FR_OK)
         {
             invalid = true;
@@ -1244,12 +1429,16 @@ static void end_record(bool invalid)
         }
 
         bool unresolved = wav_recording_is_open() || paths == NULL;
+
         if (!unresolved && sd_is_available())
         {
             result = record_finish_file(paths, &invalid);
             unresolved = result != FR_OK;
-            if (unresolved) printf("RECORD FILE ERROR: %d\r\n", (int)result);
+
+            if (unresolved)
+                printf("RECORD FILE ERROR: %d\r\n", (int)result);
         }
+
         restore_usb(unresolved);
         printf("RECORD END: button=%d invalid=%u\r\n", app.record_button, (unsigned)invalid);
     }
@@ -1267,13 +1456,24 @@ static uint8_t volume_routes(volume_target_t target)
     {
         case VOLUME_RECEIVE:
             return mode_is_active(RECEIVE) ? AIC3104_VOLUME_RECEIVE : 0U;
-        case VOLUME_GGS1: case VOLUME_APB1: return AIC3104_VOLUME_BYPASS_1;
-        case VOLUME_GGS2: case VOLUME_APB2: return AIC3104_VOLUME_BYPASS_2;
+
+        case VOLUME_GGS1:
+        case VOLUME_APB1:
+            return AIC3104_VOLUME_BYPASS_1;
+
+        case VOLUME_GGS2:
+        case VOLUME_APB2:
+            return AIC3104_VOLUME_BYPASS_2;
+
         case VOLUME_ANNOUNCE:
-            if (!app.announce_audio_running) return 0U;
+            if (!app.announce_audio_running)
+                return 0U;
+
             return ((app.announce_channels & CHANNEL_1) ? AIC3104_VOLUME_I2S_1 : 0U) |
                    ((app.announce_channels & CHANNEL_2) ? AIC3104_VOLUME_I2S_2 : 0U);
-        default: return 0U;
+
+        default:
+            return 0U;
     }
 }
 
@@ -1290,21 +1490,29 @@ static void change_volume(volume_target_t target, bool increase, source_t source
 
     next += increase ? -VOLUME_STEP_CODE : VOLUME_STEP_CODE;
 
-    if (next < min_code) next = min_code;
-    if (next > max_code) next = max_code;
+    if (next < min_code)
+        next = min_code;
 
-    if (next == app.volume[target]) return;
+    if (next > max_code)
+        next = max_code;
+
+    if (next == app.volume[target])
+        return;
 
     uint8_t routes = volume_routes(target);
+
     if (routes != 0U && !aic3104_apply_volume(routes, (uint8_t)next))
     {
         printf("VOLUME ERROR: target=%u\r\n", (unsigned)target);
         return;
     }
+
     app.volume[target] = (uint8_t)next;
+
     /* При ошибке Flash оставляем уже применённую громкость до выключения. */
     if (EEPROM_Write((uint16_t)target, (uint32_t)next) != EEPROM_OK)
         printf("EEPROM WRITE ERROR: target=%u\r\n", (unsigned)target);
+
     printf("VOLUME: target=%u hardware=%u\r\n",
            (unsigned)target, (unsigned)next);
 }
@@ -1313,35 +1521,45 @@ static void change_volume(volume_target_t target, bool increase, source_t source
 static handler_responce_t process_siren(void)
 {
     bool had_file = audio_playback_is_file_open();
+
     /* Короткий файл может повторяться из кэша FatFs. Проверяем SD между
      * синхронными чтениями с тем же периодом, что и в простое. */
-    if (had_file) fs_poll(uptime_ms);
+    if (had_file)
+        fs_poll(uptime_ms);
+
     FRESULT result = audio_playback_task();
+
     if (result != FR_OK)
     {
         printf("SIREN PLAYBACK ERROR: %d\r\n", (int)result);
+
         return HANDLER_ERROR;
     }
 
     /* После переключения на синтез карта плееру больше не нужна. */
-    if (had_file && !audio_playback_is_file_open()) playback_restore_usb();
+    if (had_file && !audio_playback_is_file_open())
+        playback_restore_usb();
+
     return HANDLER_PROCESSING;
 }
 
 static handler_responce_t process_record(void)
 {
-    if (app.modes[RECORD].started_without_sd) return process_without_sd(RECORD);
+    if (app.modes[RECORD].started_without_sd)
+        return process_without_sd(RECORD);
 
     FRESULT result = wav_recording_task();
 
     if (result != FR_OK)
     {
         printf("RECORD TASK ERROR: %d\r\n", (int)result);
+
         return HANDLER_ERROR;
     }
 
     return HANDLER_PROCESSING;
 }
+
 static handler_responce_t process_announce(void)
 {
     FRESULT result = audio_playback_task();
@@ -1349,6 +1567,7 @@ static handler_responce_t process_announce(void)
     if (result != FR_OK)
     {
         printf("ANNOUNCE PLAYBACK ERROR: %d\r\n", (int)result);
+
         return HANDLER_ERROR;
     }
 
@@ -1359,7 +1578,12 @@ static handler_responce_t process_manual_announce(void)
 {
     if (app.manual_announce_waiting)
     {
-        if (!interval_expired(uptime_ms, app.manual_announce_wait_started_ms, app.manual_announce_wait_ms))
+        if (!interval_expired(
+                uptime_ms,
+                app.manual_announce_wait_started_ms,
+                app.manual_announce_wait_ms
+            )
+        )
         {
             return HANDLER_PROCESSING;
         }
@@ -1373,7 +1597,9 @@ static handler_responce_t process_manual_announce(void)
 
         if (play_announce_file(&app.manual_announce_file, app.announce_channels) != FR_OK)
         {
-            if (!sd_is_available()) return HANDLER_ERROR;
+            if (!sd_is_available())
+                return HANDLER_ERROR;
+
             app.manual_announce_wait_started_ms = uptime_ms;
             app.manual_announce_wait_ms = (uint32_t)app.manual_announce_file.delay * 1000U;
             app.manual_announce_waiting = true;
@@ -1386,7 +1612,9 @@ static handler_responce_t process_manual_announce(void)
 
     if (result != HANDLER_PROCESSING)
     {
-        if (!sd_is_available()) return HANDLER_ERROR;
+        if (!sd_is_available())
+            return HANDLER_ERROR;
+
         if (result == HANDLER_FINISHED)
         {
             printf("ANNOUNCE FILE FINISHED: %s\r\n", app.manual_announce_file.pathfile);
@@ -1400,318 +1628,296 @@ static handler_responce_t process_manual_announce(void)
 
     return HANDLER_PROCESSING;
 }
+
 static handler_responce_t process_phrase(void)
 {
-    if (app.modes[PHRASE].started_without_sd) return process_without_sd(PHRASE);
+    if (app.modes[PHRASE].started_without_sd)
+        return process_without_sd(PHRASE);
 
     FRESULT result = audio_playback_task();
 
     if (result != FR_OK)
     {
         printf("PHRASE PLAYBACK ERROR: %d\r\n", (int)result);
+
         return HANDLER_ERROR;
     }
 
     return audio_playback_is_active() ? HANDLER_PROCESSING : HANDLER_FINISHED;
 }
+
 static handler_responce_t process_record_unlock(void)
 {
     return interval_expired(uptime_ms, app.unlock_record_started_ms, UNLOCK_RECORD_TIMEOUT_MS)
-           ? HANDLER_FINISHED : HANDLER_PROCESSING;
-}
-static handler_responce_t process_auto_announce(void)
-{
-    if (app.record_storage_locked) return HANDLER_FINISHED;
-
-    if (mode_is_active(ANNOUNCE) && app.modes[ANNOUNCE].source == OUTSOURCE)
-    {
-        return HANDLER_FINISHED;
-    }
-
-    if (app.auto_announce_waiting)
-    {
-        if (!interval_expired(uptime_ms, app.auto_announce_wait_started_ms, app.auto_announce_wait_ms))
-        {
-            return HANDLER_FINISHED;
-        }
-
-        app.auto_announce_waiting = false;
-    }
-
-    if (!app.auto_announce_file_ready)
-    {
-        if (!announce_sequence_next(&app.auto_announce_sequence, &app.auto_announce_file))
-        {
-            return HANDLER_ERROR;
-        }
-
-        app.auto_announce_file_ready = true;
-    }
-
-    return HANDLER_PROCESSING;
+        ? HANDLER_FINISHED
+        : HANDLER_PROCESSING;
 }
 
 // input_events.c — преобразование комбинаций кнопок в события
+static void system_event(app_event_type_t type)
+{
+    process_state_event((app_event_t)
+    {
+        .type = type,
+        .source = OUTSOURCE
+    });
+}
+
+static void button_event(app_event_type_t type, source_t source, int button)
+{
+    process_state_event((app_event_t)
+    {
+        .type = type,
+        .source = source,
+        .button = button
+    });
+}
+
+static void set_receive_event(source_t source, receive_mode_t setting)
+{
+    process_state_event((app_event_t)
+    {
+        .type = RECEIVE_SET,
+        .source = source,
+        .receive = setting
+    });
+}
+
 /* NO_EVENT возвращает в AUTO только после отдельного удержания ПРМ
  * на том же пульте. ПРМ вместе с +/− меняет только громкость. */
 static void process_prm_combo(FlushContext context)
 {
-    if (!remote_source(context.source)) return;
+    if (!remote_source(context.source))
+        return;
+
     prm_hold_t *hold = &app.prm_hold[context.source == REMOTE_1 ? 0 : 1];
 
     if (context_has(context, B_PRM, LONG_EVENT))
     {
         /* Повторный LONG_EVENT после отпускания +/− всё ещё часть комбинации. */
-        if (context.count > 1U) *hold = PRM_HELD_IN_COMBO;
-        else if (*hold == PRM_IDLE) *hold = PRM_HELD_ALONE;
+        if (context.count > 1U)
+            *hold = PRM_HELD_IN_COMBO;
+        else if (*hold == PRM_IDLE)
+            *hold = PRM_HELD_ALONE;
     }
     else if (context_has(context, B_PRM, NO_EVENT))
     {
         if (*hold == PRM_HELD_ALONE)
-            process_state_event(RECEIVE_SET_AUTO, context.source, NO_BUTTON);
+            set_receive_event(context.source, RECEIVE_AUTO);
+
         *hold = PRM_IDLE;
     }
     else if (context_has(context, B_PRM, SHORT_EVENT))
     {
         *hold = PRM_IDLE;
+
         if (context.count == 1U)
-            process_state_event(RECEIVE_SET_FORCED_ON, context.source, NO_BUTTON);
+            set_receive_event(context.source, RECEIVE_FORCED_ON);
     }
     else if (context_has(context, B_PRM, DOUBLE_SHORT))
     {
         *hold = PRM_IDLE;
+
         if (context.count == 1U)
-            process_state_event(RECEIVE_SET_FORCED_OFF, context.source, NO_BUTTON);
+            set_receive_event(context.source, RECEIVE_FORCED_OFF);
     }
 }
 
-/* Преобразование комбинаций не проверяет состояние машины.
- * Каждое правило — независимый if с полным условием. */
+/* Одна привязка для передачи, выхода фразы и регулировки громкости.
+ * Порядок обхода при отпускании совпадает с порядком кнопок в прошивке. */
+static const struct
+{
+    uint8_t button;
+    app_mode_t mode;
+} tx_keys[] =
+{
+    {B_GGS1, GGS1},
+    {B_GGS2, GGS2},
+    {B_APB, APB1},
+    {B_PRD, APB2}
+};
+
+static app_mode_t transmission_for_button(int button)
+{
+    for (unsigned i = 0; i < sizeof tx_keys / sizeof tx_keys[0]; ++i)
+    {
+        if (tx_keys[i].button == button)
+            return tx_keys[i].mode;
+    }
+
+    return MODE_COUNT;
+}
+
+static void transmission_event(app_event_type_t type, source_t source, app_mode_t mode)
+{
+    process_state_event((app_event_t)
+    {
+        .type = type,
+        .source = source,
+        .transmission = mode
+    });
+}
+
+static void process_transmission_combo(FlushContext context)
+{
+    if (context.count <= 2U)
+    {
+        app_mode_t first = MODE_COUNT, second = MODE_COUNT;
+
+        for (unsigned i = 0; i < sizeof tx_keys / sizeof tx_keys[0]; ++i)
+        {
+            if (!context_has(context, tx_keys[i].button, LONG_EVENT))
+                continue;
+
+            const app_mode_t mode = tx_keys[i].mode;
+
+            if (output_channels(mode) == CHANNEL_1)
+                first = mode;
+            else
+                second = mode;
+        }
+
+        /* Парное удержание допустимо только для разных линий.
+         * Запрашиваем их независимо, всегда начиная с первой. */
+        if (context.count == 1U || (first != MODE_COUNT && second != MODE_COUNT))
+        {
+            if (first != MODE_COUNT)
+                transmission_event(TRANSMISSION_START, context.source, first);
+
+            if (second != MODE_COUNT)
+                transmission_event(TRANSMISSION_START, context.source, second);
+        }
+    }
+
+    /* Отпускания учитываются и в комбинациях из трёх и более кнопок. */
+    for (unsigned i = 0; i < sizeof tx_keys / sizeof tx_keys[0]; ++i)
+    {
+        if (context_has(context, tx_keys[i].button, NO_EVENT))
+            transmission_event(TRANSMISSION_STOP, context.source, tx_keys[i].mode);
+    }
+}
+
+static void process_phrase_combo(FlushContext context)
+{
+    uint8_t number;
+
+    if (context_has(context, B_F1, SHORT_EVENT))
+        number = 1U;
+    else if (context_has(context, B_F2, SHORT_EVENT))
+        number = 2U;
+    else
+        return;
+
+    app_mode_t output = MODE_COUNT;
+
+    if (context_has(context, B_PRM, SHORT_EVENT))
+        output = RECEIVE;
+
+    for (unsigned i = 0; i < sizeof tx_keys / sizeof tx_keys[0]; ++i)
+    {
+        if (context_has(context, tx_keys[i].button, SHORT_EVENT))
+            output = tx_keys[i].mode;
+    }
+
+    if (output != MODE_COUNT)
+        process_state_event((app_event_t)
+        {
+            .type = PHRASE_START,
+            .source = context.source,
+            .phrase = {number, output}
+        });
+}
+
+static void process_volume_combo(FlushContext context)
+{
+    const bool increase = context_has(context, B_PLUS, SHORT_EVENT);
+
+    if (!increase && !context_has(context, B_MINUS, SHORT_EVENT))
+        return;
+
+    for (int button = 0; button < (int)BUTTON_COMBO_COUNT; ++button)
+    {
+        if (!context_has(context, button, LONG_EVENT))
+            continue;
+
+        if (button == B_PLUS || button == B_MINUS || button == B_ALERT)
+            continue;
+
+        process_state_event((app_event_t)
+        {
+            .type = VOLUME_CHANGE,
+            .source = context.source,
+            .volume = {button, increase}
+        });
+    }
+}
+
+/* Порядок существенен. Проверка записи предшествует другим событиям комбинации. */
 void flush_combo(FlushContext context)
 {
+    const source_t source = context.source;
     int record_button = NO_BUTTON;
-    if (context.count == 1U &&
-        (context_has(context, B_F1, LONG_EVENT) || context_has(context, B_F1, NO_EVENT)))
+
+    if (context.count == 1U
+        && (context_has(context, B_F1, LONG_EVENT) || context_has(context, B_F1, NO_EVENT))
+    )
         record_button = B_F1;
-    if (context.count == 1U &&
-        (context_has(context, B_F2, LONG_EVENT) || context_has(context, B_F2, NO_EVENT)))
+
+    if (context.count == 1U
+        && (context_has(context, B_F2, LONG_EVENT) || context_has(context, B_F2, NO_EVENT))
+    )
         record_button = B_F2;
+
     if (context.count > 0U)
-        process_state_event(RECORD_CHECK_COMBINATION, context.source, record_button);
+        button_event(RECORD_CHECK_COMBINATION, source, record_button);
 
-    if (context.count == 2U && context_has(context, B_F1, LONG_EVENT) &&
-        context_has(context, B_F2, LONG_EVENT))
-        process_state_event(RECORD_UNLOCK, context.source, NO_BUTTON);
+    if (context.count == 2U
+        && context_has(context, B_F1, LONG_EVENT)
+        && context_has(context, B_F2, LONG_EVENT)
+    )
+        button_event(RECORD_UNLOCK, source, NO_BUTTON);
 
-    if (context_has(context, B_ALERT, SHORT_EVENT) || context_has(context, B_ALERT, DOUBLE_SHORT) || context_has(context, B_ALERT, LONG_EVENT))
-        process_state_event(ALERT_TOGGLE, context.source, NO_BUTTON);
+    if (context_has(context, B_ALERT, SHORT_EVENT)
+        || context_has(context, B_ALERT, DOUBLE_SHORT)
+        || context_has(context, B_ALERT, LONG_EVENT)
+    )
+        button_event(ALERT_TOGGLE, source, NO_BUTTON);
 
     process_prm_combo(context);
 
-    if (context.count == 1U &&
-        context_has(context, B_F1, DOUBLE_SHORT))
-        process_state_event(AUTO_ANNOUNCE_1_TOGGLE, context.source, NO_BUTTON);
+    static const uint8_t function_keys[] = {B_F1, B_F2};
 
-    if (context.count == 1U &&
-        context_has(context, B_F2, DOUBLE_SHORT))
-        process_state_event(AUTO_ANNOUNCE_2_TOGGLE, context.source, NO_BUTTON);
-
-    if (context.count == 1U &&
-        context_has(context, B_F1, LONG_EVENT))
-        process_state_event(ANNOUNCE_1_HOLD, context.source, NO_BUTTON);
-
-    if (context.count == 1U &&
-        context_has(context, B_F2, LONG_EVENT))
-        process_state_event(ANNOUNCE_2_HOLD, context.source, NO_BUTTON);
-
-    if (context_has(context, B_F1, NO_EVENT))
-        process_state_event(ANNOUNCE_1_RELEASE, context.source, NO_BUTTON);
-
-    if (context_has(context, B_F2, NO_EVENT))
-        process_state_event(ANNOUNCE_2_RELEASE, context.source, NO_BUTTON);
-
-    if (context.count == 1U &&
-        context_has(context, B_GGS1, LONG_EVENT))
-        process_state_event(GGS1_HOLD, context.source, NO_BUTTON);
-
-    if (context.count == 1U &&
-        context_has(context, B_GGS2, LONG_EVENT))
-        process_state_event(GGS2_HOLD, context.source, NO_BUTTON);
-
-    if (context.count == 1U &&
-        context_has(context, B_APB, LONG_EVENT))
-        process_state_event(APB1_HOLD, context.source, NO_BUTTON);
-
-    if (context.count == 1U &&
-        context_has(context, B_PRD, LONG_EVENT))
-        process_state_event(APB2_HOLD, context.source, NO_BUTTON);
-
-    if (context.count == 2U && context_has(context, B_GGS1, LONG_EVENT) &&
-        context_has(context, B_GGS2, LONG_EVENT))
+    for (unsigned i = 0; i < sizeof function_keys / sizeof function_keys[0]; ++i)
     {
-        process_state_event(GGS1_HOLD, context.source, NO_BUTTON);
-        process_state_event(GGS2_HOLD, context.source, NO_BUTTON);
+        const uint8_t key = function_keys[i];
+
+        if (context.count == 1U && context_has(context, key, DOUBLE_SHORT))
+            button_event(AUTO_ANNOUNCE_TOGGLE, source, key);
+
+        if (context.count == 1U && context_has(context, key, LONG_EVENT))
+            button_event(ANNOUNCE_HOLD, source, key);
+
+        if (context_has(context, key, NO_EVENT))
+            button_event(ANNOUNCE_RELEASE, source, key);
     }
 
-    if (context.count == 2U && context_has(context, B_GGS1, LONG_EVENT) &&
-        context_has(context, B_PRD, LONG_EVENT))
+    process_transmission_combo(context);
+
+    if (context.count == 2U)
     {
-        process_state_event(GGS1_HOLD, context.source, NO_BUTTON);
-        process_state_event(APB2_HOLD, context.source, NO_BUTTON);
+        process_phrase_combo(context);
+        process_volume_combo(context);
     }
-
-    if (context.count == 2U && context_has(context, B_APB, LONG_EVENT) &&
-        context_has(context, B_GGS2, LONG_EVENT))
-    {
-        process_state_event(APB1_HOLD, context.source, NO_BUTTON);
-        process_state_event(GGS2_HOLD, context.source, NO_BUTTON);
-    }
-
-    if (context.count == 2U && context_has(context, B_APB, LONG_EVENT) &&
-        context_has(context, B_PRD, LONG_EVENT))
-    {
-        process_state_event(APB1_HOLD, context.source, NO_BUTTON);
-        process_state_event(APB2_HOLD, context.source, NO_BUTTON);
-    }
-
-    if (context_has(context, B_GGS1, NO_EVENT))
-        process_state_event(GGS1_RELEASE, context.source, NO_BUTTON);
-
-    if (context_has(context, B_GGS2, NO_EVENT))
-        process_state_event(GGS2_RELEASE, context.source, NO_BUTTON);
-
-    if (context_has(context, B_APB, NO_EVENT))
-        process_state_event(APB1_RELEASE, context.source, NO_BUTTON);
-
-    if (context_has(context, B_PRD, NO_EVENT))
-        process_state_event(APB2_RELEASE, context.source, NO_BUTTON);
-
-    if (context.count == 2U &&
-        context_has(context, B_F1, SHORT_EVENT) &&
-        context_has(context, B_PRM, SHORT_EVENT))
-        process_state_event(PHRASE_1_PRM, context.source, NO_BUTTON);
-
-    if (context.count == 2U &&
-        context_has(context, B_F1, SHORT_EVENT) &&
-        context_has(context, B_GGS1, SHORT_EVENT))
-        process_state_event(PHRASE_1_GGS1, context.source, NO_BUTTON);
-
-    if (context.count == 2U &&
-        context_has(context, B_F1, SHORT_EVENT) &&
-        context_has(context, B_GGS2, SHORT_EVENT))
-        process_state_event(PHRASE_1_GGS2, context.source, NO_BUTTON);
-
-    if (context.count == 2U &&
-        context_has(context, B_F1, SHORT_EVENT) &&
-        context_has(context, B_APB, SHORT_EVENT))
-        process_state_event(PHRASE_1_APB1, context.source, NO_BUTTON);
-
-    if (context.count == 2U &&
-        context_has(context, B_F1, SHORT_EVENT) &&
-        context_has(context, B_PRD, SHORT_EVENT))
-        process_state_event(PHRASE_1_APB2, context.source, NO_BUTTON);
-
-    if (context.count == 2U &&
-        context_has(context, B_F2, SHORT_EVENT) &&
-        context_has(context, B_PRM, SHORT_EVENT))
-        process_state_event(PHRASE_2_PRM, context.source, NO_BUTTON);
-
-    if (context.count == 2U &&
-        context_has(context, B_F2, SHORT_EVENT) &&
-        context_has(context, B_GGS1, SHORT_EVENT))
-        process_state_event(PHRASE_2_GGS1, context.source, NO_BUTTON);
-
-    if (context.count == 2U &&
-        context_has(context, B_F2, SHORT_EVENT) &&
-        context_has(context, B_GGS2, SHORT_EVENT))
-        process_state_event(PHRASE_2_GGS2, context.source, NO_BUTTON);
-
-    if (context.count == 2U &&
-        context_has(context, B_F2, SHORT_EVENT) &&
-        context_has(context, B_APB, SHORT_EVENT))
-        process_state_event(PHRASE_2_APB1, context.source, NO_BUTTON);
-
-    if (context.count == 2U &&
-        context_has(context, B_F2, SHORT_EVENT) &&
-        context_has(context, B_PRD, SHORT_EVENT))
-        process_state_event(PHRASE_2_APB2, context.source, NO_BUTTON);
-
-    if (context.count == 2U &&
-        context_has(context, B_GGS1, LONG_EVENT) &&
-        context_has(context, B_PLUS, SHORT_EVENT))
-        process_state_event(VOLUME_UP, context.source, B_GGS1);
-
-    if (context.count == 2U &&
-        context_has(context, B_GGS1, LONG_EVENT) &&
-        context_has(context, B_MINUS, SHORT_EVENT))
-        process_state_event(VOLUME_DOWN, context.source, B_GGS1);
-
-    if (context.count == 2U &&
-        context_has(context, B_GGS2, LONG_EVENT) &&
-        context_has(context, B_PLUS, SHORT_EVENT))
-        process_state_event(VOLUME_UP, context.source, B_GGS2);
-
-    if (context.count == 2U &&
-        context_has(context, B_GGS2, LONG_EVENT) &&
-        context_has(context, B_MINUS, SHORT_EVENT))
-        process_state_event(VOLUME_DOWN, context.source, B_GGS2);
-
-    if (context.count == 2U &&
-        context_has(context, B_APB, LONG_EVENT) &&
-        context_has(context, B_PLUS, SHORT_EVENT))
-        process_state_event(VOLUME_UP, context.source, B_APB);
-
-    if (context.count == 2U &&
-        context_has(context, B_APB, LONG_EVENT) &&
-        context_has(context, B_MINUS, SHORT_EVENT))
-        process_state_event(VOLUME_DOWN, context.source, B_APB);
-
-    if (context.count == 2U &&
-        context_has(context, B_PRD, LONG_EVENT) &&
-        context_has(context, B_PLUS, SHORT_EVENT))
-        process_state_event(VOLUME_UP, context.source, B_PRD);
-
-    if (context.count == 2U &&
-        context_has(context, B_PRD, LONG_EVENT) &&
-        context_has(context, B_MINUS, SHORT_EVENT))
-        process_state_event(VOLUME_DOWN, context.source, B_PRD);
-
-    if (context.count == 2U &&
-        context_has(context, B_PRM, LONG_EVENT) &&
-        context_has(context, B_PLUS, SHORT_EVENT))
-        process_state_event(VOLUME_UP, context.source, B_PRM);
-
-    if (context.count == 2U &&
-        context_has(context, B_PRM, LONG_EVENT) &&
-        context_has(context, B_MINUS, SHORT_EVENT))
-        process_state_event(VOLUME_DOWN, context.source, B_PRM);
-
-    if (context.count == 2U &&
-        context_has(context, B_F1, LONG_EVENT) &&
-        context_has(context, B_PLUS, SHORT_EVENT))
-        process_state_event(VOLUME_UP, context.source, B_F1);
-
-    if (context.count == 2U &&
-        context_has(context, B_F1, LONG_EVENT) &&
-        context_has(context, B_MINUS, SHORT_EVENT))
-        process_state_event(VOLUME_DOWN, context.source, B_F1);
-
-    if (context.count == 2U &&
-        context_has(context, B_F2, LONG_EVENT) &&
-        context_has(context, B_PLUS, SHORT_EVENT))
-        process_state_event(VOLUME_UP, context.source, B_F2);
-
-    if (context.count == 2U &&
-        context_has(context, B_F2, LONG_EVENT) &&
-        context_has(context, B_MINUS, SHORT_EVENT))
-        process_state_event(VOLUME_DOWN, context.source, B_F2);
 }
 
 // mode_actions.c — запуск объявления на уже выбранных каналах
 static bool start_announce(source_t source, int button, uint8_t channels)
 {
     bool available = sd_is_available();
-    if (available && app.record_storage_locked) return false;
+
+    if (available && app.record_storage_locked)
+        return false;
+
     if (available && source != OUTSOURCE)
     {
         announce_sequence_reset(&app.manual_announce_sequence,
@@ -1722,6 +1928,7 @@ static bool start_announce(source_t source, int button, uint8_t channels)
         if (!announce_sequence_next(&app.manual_announce_sequence, &app.manual_announce_file))
         {
             printf("ANNOUNCE: no files for F%d\r\n", button == B_F1 ? 1 : 2);
+
             return false;
         }
     }
@@ -1730,10 +1937,13 @@ static bool start_announce(source_t source, int button, uint8_t channels)
     {
         const audio_file_t *file = source == OUTSOURCE
             ? &app.auto_announce_file : &app.manual_announce_file;
+
         tud_disconnect();
+
         if (play_announce_file(file, channels) != FR_OK)
         {
             playback_restore_usb();
+
             return false;
         }
     }
@@ -1742,6 +1952,7 @@ static bool start_announce(source_t source, int button, uint8_t channels)
     app.announce_channels = channels;
     app.manual_announce_waiting = false;
     activate_file_mode(ANNOUNCE, source, source != OUTSOURCE);
+
     return true;
 }
 
@@ -1749,122 +1960,256 @@ static bool start_announce(source_t source, int button, uint8_t channels)
 typedef enum
 {
     STOP_FINISH,  // Штатное завершение
-    STOP_ABORT    // Вытеснение или ошибка, временную запись не сохраняем
+    STOP_ABORT  // Вытеснение или ошибка, временную запись не сохраняем
 } stop_reason_t;
 
 static void stop_mode(app_mode_t mode, stop_reason_t reason)
 {
     switch (mode)
     {
-        case ALERT:    end_alert(); break;
-        case ACHTUNG:  end_achtung(); break;
-        case RECEIVE:  end_receive(); break;
-        case GGS1: case GGS2: case APB1: case APB2:
+        case ALERT:
+            end_alert();
+            break;
+
+        case ACHTUNG:
+            end_achtung();
+            break;
+
+        case RECEIVE:
+            end_receive();
+            break;
+
+        case GGS1:
+        case GGS2:
+        case APB1:
+        case APB2:
             end_transmission(mode);
             break;
-        case ANNOUNCE: end_announce(); break;
-        case PHRASE:   end_phrase(); break;
-        case RECORD:   end_record(reason == STOP_ABORT); break;
-        default:       break;
+
+        case ANNOUNCE:
+            end_announce();
+            break;
+
+        case PHRASE:
+            end_phrase();
+            break;
+
+        case RECORD:
+            end_record(reason == STOP_ABORT);
+            break;
+
+        default:
+            break;
     }
 }
 
 static bool execute_transition(const mode_request_t *request, const transition_plan_t *plan)
 {
-    /* Порядок прежний — ПРМ, линии, объявление, фраза, запись.
+    /* Останавливаем режимы в порядке app_mode_t.
      * При вытеснении запись всегда отменяем. */
     for (app_mode_t active = ALERT; active < MODE_COUNT; ++active)
     {
         if (plan->stop_modes & MODE_MASK(active))
             stop_mode(active, STOP_ABORT);
-        else if (active == ANNOUNCE && plan->remaining_announce_channels != app.announce_channels)
+        else if (active == ANNOUNCE
+            && plan->remaining_announce_channels != app.announce_channels
+        )
             set_announce_channels(plan->remaining_announce_channels);
     }
 
     switch (request->mode)
     {
-        case ALERT:    start_alert(request->source); break;
-        case ACHTUNG:  start_achtung(); break;
-        case RECEIVE:  start_receive(); break;
-        case GGS1: case GGS2: case APB1: case APB2:
+        case ALERT:
+            start_alert(request->source);
+            break;
+
+        case ACHTUNG:
+            start_achtung();
+            break;
+
+        case RECEIVE:
+            start_receive();
+            break;
+
+        case GGS1:
+        case GGS2:
+        case APB1:
+        case APB2:
             start_transmission(request->mode, request->source);
             break;
+
         case ANNOUNCE:
             return start_announce(request->source, request->button, plan->start_channels);
+
         case RECORD:
             return start_record(request->source, request->button);
+
         case PHRASE:
             return start_phrase(request->source, request->phrase_number,
                                 request->phrase_output, plan->start_channels);
+
         default:
             return false;
     }
+
     return mode_is_active(request->mode);
 }
 
 static bool request_mode(mode_request_t request)
 {
     const transition_plan_t plan = resolve_conflicts(&app, &request);
-    if (!plan.allowed) return false;
 
-    /* Проверяем файл до остановки объявления, как и в исходной прошивке. */
+    if (!plan.allowed)
+        return false;
+
+    /* Проверяем файл до остановки объявления. */
     if (request.mode == PHRASE)
     {
-        if (request.phrase_number != 1U && request.phrase_number != 2U) return false;
-        if ((plan.stop_modes & MODE_MASK(ANNOUNCE)) && sd_is_available() &&
-            (app.record_storage_locked ||
-             !record_phrase_available(record_files[request.phrase_number - 1U].filename)))
+        if (request.phrase_number != 1U && request.phrase_number != 2U)
+            return false;
+
+        if ((plan.stop_modes & MODE_MASK(ANNOUNCE))
+            && sd_is_available()
+            && (app.record_storage_locked
+                || !record_phrase_available(record_files[request.phrase_number - 1U].filename))
+        )
             return false;
     }
+
     return execute_transition(&request, &plan);
 }
 
-static void process_state_event(app_event_t event, source_t source, int button)
+static void handle_volume_change(app_event_t event)
 {
+    const int button = event.volume.button;
+
+    if (button == B_PRM)
+    {
+        /* ПРМ общий для обоих пультов. */
+        if (mode_is_active(RECEIVE))
+            change_volume(VOLUME_RECEIVE, event.volume.increase, event.source);
+
+        return;
+    }
+
+    app_mode_t mode;
+    volume_target_t target;
+
+    if (button == B_F1 || button == B_F2)
+    {
+        if (mode_is_active(RECORD))
+        {
+#if PHRASE_VOLUME_POLICY == 1
+            if (button != app.record_button)
+                return;
+
+            mode = RECORD;
+            target = button == B_F1 ? VOLUME_PHRASE_1 : VOLUME_PHRASE_2;
+#else
+            return;
+#endif
+        }
+        else
+        {
+            if (button != app.announce_button)
+                return;
+
+            mode = ANNOUNCE;
+            target = VOLUME_ANNOUNCE;
+        }
+    }
+    else
+    {
+        mode = transmission_for_button(button);
+
+        if (mode == MODE_COUNT)
+            return;
+
+        target = transmission_volume_target(mode);
+    }
+
+    if (!mode_is_active(mode)
+        || app.modes[mode].source != event.source
+        || !app.modes[mode].is_holding
+    )
+        return;
+
+    if (mode == RECORD && !app.record_invalid)
+        invalidate_record();
+
+    change_volume(target, event.volume.increase, event.source);
+}
+
+static void process_state_event(app_event_t event)
+{
+    const source_t source = event.source;
+
     /* Комбинации обрабатываются раньше process_state_logic(). Не позволяем
      * просроченному разрешению запустить запись на границе тайм-аута. */
     if (app.unlock_record && process_record_unlock() == HANDLER_FINISHED)
         clear_record_unlock("expired");
 
-    switch (event)
+    switch (event.type)
     {
         case RECORD_CHECK_COMBINATION:
-            if (mode_is_active(RECORD) && app.modes[RECORD].source == source &&
-                button != app.record_button && !app.record_invalid)
+            if (mode_is_active(RECORD)
+                && app.modes[RECORD].source == source
+                && event.button != app.record_button
+                && !app.record_invalid
+            )
                 invalidate_record();
             break;
 
         case RECORD_UNLOCK:
-            if (!remote_source(source)) return;
-            if (mode_is_active(RECORD)) return;
+            if (!remote_source(source))
+                return;
+
+            if (mode_is_active(RECORD))
+                return;
+
             if (app.unlock_record)
             {
                 clear_record_unlock("cancelled");
                 break;
             }
-            if (mode_is_active(ANNOUNCE) && app.modes[ANNOUNCE].is_holding) return;
+
+            if (mode_is_active(ANNOUNCE) && app.modes[ANNOUNCE].is_holding)
+                return;
+
             enable_record_unlock();
             break;
 
         case RECORD_UNLOCK_EXPIRED:
-            if (source == OUTSOURCE && app.unlock_record) clear_record_unlock("expired");
+            if (source == OUTSOURCE && app.unlock_record)
+                clear_record_unlock("expired");
             break;
 
         case RECORD_ERROR:
-            if (source == OUTSOURCE && mode_is_active(RECORD)) stop_mode(RECORD, STOP_ABORT);
+            if (source == OUTSOURCE && mode_is_active(RECORD))
+                stop_mode(RECORD, STOP_ABORT);
             break;
 
         case ALERT_TOGGLE:
-            if (!remote_source(source) || mode_is_active(ACHTUNG)) return;
+            if (!remote_source(source) || mode_is_active(ACHTUNG))
+                return;
+
             if (mode_is_active(ALERT))
                 stop_mode(ALERT, STOP_FINISH);
             else
-                request_mode((mode_request_t){.mode = ALERT, .source = source});
+                request_mode((mode_request_t)
+                {
+                    .mode = ALERT,
+                    .source = source
+                });
             break;
 
         case ACHTUNG_PRESSED:
             if (source == OUTSOURCE)
-                request_mode((mode_request_t){.mode = ACHTUNG, .source = source});
+                request_mode((mode_request_t)
+                {
+                    .mode = ACHTUNG,
+                    .source = source
+                });
             break;
 
         case ACHTUNG_RELEASED:
@@ -1872,21 +2217,32 @@ static void process_state_event(app_event_t event, source_t source, int button)
                 stop_mode(ACHTUNG, STOP_FINISH);
             break;
 
-        case RECEIVE_SET_FORCED_ON:
-        case RECEIVE_SET_FORCED_OFF:
-        case RECEIVE_SET_AUTO:
+        case RECEIVE_SET:
         {
-            if (!remote_source(source) || mode_is_active(ALERT) || mode_is_active(ACHTUNG)) return;
-            receive_mode_t next = RECEIVE_AUTO;
-            if (event == RECEIVE_SET_FORCED_ON) next = RECEIVE_FORCED_ON;
-            if (event == RECEIVE_SET_FORCED_OFF) next = RECEIVE_FORCED_OFF;
+            if (!remote_source(source)
+                || mode_is_active(ALERT)
+                || mode_is_active(ACHTUNG)
+            )
+                return;
+
+            const receive_mode_t next = event.receive;
+
+            if (next != RECEIVE_AUTO
+                && next != RECEIVE_FORCED_ON
+                && next != RECEIVE_FORCED_OFF
+            )
+                return;
 
             /* Повторный выбор AUTO сохраняет уже идущую задержку выключения. */
-            if (next == app.receive_mode && !app.receive_start_failed) return;
+            if (next == app.receive_mode && !app.receive_start_failed)
+                return;
+
             app.receive_mode = next;
             app.receive_start_failed = false;
             app.receive_timeout_started_ms = 0U;
-            if (mode_is_active(RECEIVE) && !receive_requested()) stop_mode(RECEIVE, STOP_FINISH);
+
+            if (mode_is_active(RECEIVE) && !receive_requested())
+                stop_mode(RECEIVE, STOP_FINISH);
             break;
         }
 
@@ -1896,302 +2252,343 @@ static void process_state_event(app_event_t event, source_t source, int button)
             break;
 
         case TRK_RELEASED:
-            /* Начало реального интервала — подтверждённый фронт TRK,
-             * а не последний вызов периодического обработчика. */
-            if (source == OUTSOURCE && app.receive_mode == RECEIVE_AUTO && mode_is_active(RECEIVE))
+            /* Отсчитываем задержку от подтверждённого фронта TRK. */
+            if (source == OUTSOURCE
+                && app.receive_mode == RECEIVE_AUTO
+                && mode_is_active(RECEIVE)
+            )
                 app.receive_timeout_started_ms = uptime_ms;
             break;
 
         case RECEIVE_START:
-            if (source == OUTSOURCE && receive_requested() && !app.receive_start_failed)
-                request_mode((mode_request_t){.mode = RECEIVE, .source = source});
+            if (source == OUTSOURCE
+                && receive_requested()
+                && !app.receive_start_failed
+            )
+                request_mode((mode_request_t)
+                {
+                    .mode = RECEIVE,
+                    .source = source
+                });
             break;
 
         case RECEIVE_FINISHED:
-            if (source == OUTSOURCE && app.receive_mode == RECEIVE_AUTO &&
-                app.last_trk && mode_is_active(RECEIVE)) stop_mode(RECEIVE, STOP_FINISH);
+            if (source == OUTSOURCE
+                && app.receive_mode == RECEIVE_AUTO
+                && app.last_trk
+                && mode_is_active(RECEIVE)
+            )
+                stop_mode(RECEIVE, STOP_FINISH);
             break;
 
-        case GGS1_HOLD:
-        case GGS2_HOLD:
-        case APB1_HOLD:
-        case APB2_HOLD:
+        case TRANSMISSION_START:
+        case TRANSMISSION_STOP:
         {
-            if (!remote_source(source)) return;
-            app_mode_t mode = GGS1;
-            if (event == GGS2_HOLD) mode = GGS2;
-            if (event == APB1_HOLD) mode = APB1;
-            if (event == APB2_HOLD) mode = APB2;
-            request_mode((mode_request_t){.mode = mode, .source = source});
+            const app_mode_t mode = event.transmission;
+
+            if (!remote_source(source) || transmission_line_for_mode(mode) == NULL)
+                return;
+
+            if (event.type == TRANSMISSION_START)
+                request_mode((mode_request_t)
+                {
+                    .mode = mode,
+                    .source = source
+                });
+            else if (mode_is_active(mode) && app.modes[mode].source == source)
+                stop_mode(mode, STOP_FINISH);
             break;
         }
 
-        case GGS1_RELEASE:
-        case GGS2_RELEASE:
-        case APB1_RELEASE:
-        case APB2_RELEASE:
-        {
-            if (!remote_source(source)) return;
-            app_mode_t mode = GGS1;
-            if (event == GGS2_RELEASE) mode = GGS2;
-            if (event == APB1_RELEASE) mode = APB1;
-            if (event == APB2_RELEASE) mode = APB2;
-            if (mode_is_active(mode) && app.modes[mode].source == source) stop_mode(mode, STOP_FINISH);
-            break;
-        }
+        case AUTO_ANNOUNCE_TOGGLE:
+            if (event.button != B_F1 && event.button != B_F2)
+                return;
 
-        case AUTO_ANNOUNCE_1_TOGGLE:
-        case AUTO_ANNOUNCE_2_TOGGLE:
             if (!mode_is_active(ALERT) && !mode_is_active(ACHTUNG))
             {
                 if (mode_is_active(ANNOUNCE) && app.modes[ANNOUNCE].source == OUTSOURCE)
                 {
-                    if (sd_minimum_active(ANNOUNCE)) return;
+                    if (sd_minimum_active(ANNOUNCE))
+                        return;
+
                     stop_mode(ANNOUNCE, STOP_FINISH);
-                    if (!sd_is_available()) return;
+
+                    if (!sd_is_available())
+                        return;
                 }
-                if (event == AUTO_ANNOUNCE_1_TOGGLE) set_auto_announce_1(!app.auto_announce_1);
-                else set_auto_announce_2(!app.auto_announce_2);
+
+                if (event.button == B_F1)
+                    set_auto_announce_1(!app.auto_announce_1);
+                else
+                    set_auto_announce_2(!app.auto_announce_2);
+
                 reset_auto_announce_sequence();
+
                 /* Без карты одна попытка занять каналы, без ожидания и повторов. */
-                if (!sd_is_available() && (app.auto_announce_1 || app.auto_announce_2) &&
-                    !request_mode((mode_request_t){
-                        .mode = ANNOUNCE, .source = OUTSOURCE, .button = NO_BUTTON
-                    }))
+                if (!sd_is_available()
+                    && (app.auto_announce_1 || app.auto_announce_2)
+                    && !request_mode((mode_request_t)
+                    {
+                        .mode = ANNOUNCE,
+                        .source = OUTSOURCE,
+                        .button = NO_BUTTON
+                    })
+                )
                     disable_auto_announce();
             }
             break;
 
         case AUTO_ANNOUNCE_FINISHED:
-            if (source != OUTSOURCE) return;
+            if (source != OUTSOURCE)
+                return;
+
             if (mode_is_active(ANNOUNCE) && app.modes[ANNOUNCE].source == OUTSOURCE)
                 stop_mode(ANNOUNCE, STOP_FINISH);
+
             disable_auto_announce();
             printf("AUTO_ANNOUNCE: no files, disabled\r\n");
             break;
 
         case ANNOUNCE_START:
-        case ANNOUNCE_1_HOLD:
-        case ANNOUNCE_2_HOLD:
-        {
-            button = NO_BUTTON;
-            if (event == ANNOUNCE_START)
-            {
-                if (source != OUTSOURCE || !(app.auto_announce_1 || app.auto_announce_2)) return;
-            }
-            else
-            {
-                if (!remote_source(source)) return;
-                button = event == ANNOUNCE_1_HOLD ? B_F1 : B_F2;
-            }
-            request_mode((mode_request_t){
-                .mode = (event != ANNOUNCE_START && app.unlock_record) ? RECORD : ANNOUNCE,
-                .source = source, .button = button
-            });
+            if (source == OUTSOURCE && (app.auto_announce_1 || app.auto_announce_2))
+                request_mode((mode_request_t)
+                {
+                    .mode = ANNOUNCE,
+                    .source = OUTSOURCE,
+                    .button = NO_BUTTON
+                });
             break;
-        }
 
-        case ANNOUNCE_1_RELEASE:
-        case ANNOUNCE_2_RELEASE:
-            if (!remote_source(source)) return;
-            button = event == ANNOUNCE_1_RELEASE ? B_F1 : B_F2;
+        case ANNOUNCE_HOLD:
+        case ANNOUNCE_RELEASE:
+        {
+            const int button = event.button;
+
+            if (!remote_source(source) || (button != B_F1 && button != B_F2))
+                return;
+
+            if (event.type == ANNOUNCE_HOLD)
+            {
+                request_mode((mode_request_t)
+                {
+                    .mode = app.unlock_record ? RECORD : ANNOUNCE,
+                    .source = source,
+                    .button = button
+                });
+                break;
+            }
+
             if (mode_is_active(RECORD))
             {
-                if (app.modes[RECORD].source == source && app.record_button == button &&
-                    !sd_minimum_active(RECORD))
+                if (app.modes[RECORD].source == source
+                    && app.record_button == button
+                    && !sd_minimum_active(RECORD)
+                )
                     stop_mode(RECORD, app.record_invalid ? STOP_ABORT : STOP_FINISH);
+
                 return;
             }
-            if (!mode_is_active(ANNOUNCE)) return;
-            if (app.modes[ANNOUNCE].source == source && app.modes[ANNOUNCE].is_holding &&
-                app.announce_button == button && !sd_minimum_active(ANNOUNCE)) stop_mode(ANNOUNCE, STOP_FINISH);
-            break;
 
-        case ANNOUNCE_FINISHED:
-            if (source == OUTSOURCE && mode_is_active(ANNOUNCE) &&
-                app.modes[ANNOUNCE].source == OUTSOURCE) stop_mode(ANNOUNCE, STOP_FINISH);
-            break;
+            if (!mode_is_active(ANNOUNCE))
+                return;
 
-        case PHRASE_1_PRM:
-        case PHRASE_1_GGS1:
-        case PHRASE_1_GGS2:
-        case PHRASE_1_APB1:
-        case PHRASE_1_APB2:
-        case PHRASE_2_PRM:
-        case PHRASE_2_GGS1:
-        case PHRASE_2_GGS2:
-        case PHRASE_2_APB1:
-        case PHRASE_2_APB2:
-        {
-            if (!remote_source(source)) return;
-            uint8_t number = 1U;
-            app_mode_t output = RECEIVE;
-            switch (event)
-            {
-                case PHRASE_1_PRM: break;
-                case PHRASE_1_GGS1: output = GGS1; break;
-                case PHRASE_1_GGS2: output = GGS2; break;
-                case PHRASE_1_APB1: output = APB1; break;
-                case PHRASE_1_APB2: output = APB2; break;
-                case PHRASE_2_PRM: number = 2U; break;
-                case PHRASE_2_GGS1: number = 2U; output = GGS1; break;
-                case PHRASE_2_GGS2: number = 2U; output = GGS2; break;
-                case PHRASE_2_APB1: number = 2U; output = APB1; break;
-                case PHRASE_2_APB2: number = 2U; output = APB2; break;
-                default: return;
-            }
-            request_mode((mode_request_t){
-                .mode = PHRASE, .source = source,
-                .phrase_number = number, .phrase_output = output
-            });
+            if (app.modes[ANNOUNCE].source == source
+                && app.modes[ANNOUNCE].is_holding
+                && app.announce_button == button
+                && !sd_minimum_active(ANNOUNCE)
+            )
+                stop_mode(ANNOUNCE, STOP_FINISH);
             break;
         }
+
+        case ANNOUNCE_FINISHED:
+            if (source == OUTSOURCE
+                && mode_is_active(ANNOUNCE)
+                && app.modes[ANNOUNCE].source == OUTSOURCE
+            )
+                stop_mode(ANNOUNCE, STOP_FINISH);
+            break;
+
+        case PHRASE_START:
+            if (!remote_source(source))
+                return;
+
+            request_mode((mode_request_t)
+            {
+                .mode = PHRASE,
+                .source = source,
+                .phrase_number = event.phrase.number,
+                .phrase_output = event.phrase.output
+            });
+            break;
 
         case PHRASE_FINISHED:
         case PHRASE_ERROR:
             if (source == OUTSOURCE && mode_is_active(PHRASE))
-                stop_mode(PHRASE, event == PHRASE_ERROR ? STOP_ABORT : STOP_FINISH);
+                stop_mode(PHRASE, event.type == PHRASE_ERROR ? STOP_ABORT : STOP_FINISH);
             break;
 
-        case VOLUME_UP:
-        case VOLUME_DOWN:
-        {
-            if (!remote_source(source)) return;
-            app_mode_t mode;
-            volume_target_t target;
-            switch (button)
-            {
-                case B_GGS1: mode = GGS1; target = VOLUME_GGS1; break;
-                case B_GGS2: mode = GGS2; target = VOLUME_GGS2; break;
-                case B_APB: mode = APB1; target = VOLUME_APB1; break;
-                case B_PRD: mode = APB2; target = VOLUME_APB2; break;
-                case B_PRM:
-                    /* Удержание уже проверено в комбинации ПРМ с +/−. */
-                    if (mode_is_active(RECEIVE))
-                        change_volume(VOLUME_RECEIVE, event == VOLUME_UP, source);
-                    return;
-                case B_F1:
-                case B_F2:
-                    if (mode_is_active(RECORD))
-                    {
-#if PHRASE_VOLUME_POLICY == 1
-                        mode = RECORD;
-                        if (button != app.record_button) return;
-                        target = button == B_F1 ? VOLUME_PHRASE_1 : VOLUME_PHRASE_2;
-#else
-                        /* Регулировки в RECORD нет. Общее правило invalidation
-                         * в RECORD_CHECK_COMBINATION остаётся без изменений. */
-                        return;
-#endif
-                    }
-                    else
-                    {
-                        mode = ANNOUNCE;
-                        if (button != app.announce_button) return;
-                        target = VOLUME_ANNOUNCE;
-                    }
-                    break;
-                default: return;
-            }
-            if (!mode_is_active(mode) || app.modes[mode].source != source ||
-                !app.modes[mode].is_holding) return;
-            if (mode == RECORD && !app.record_invalid) invalidate_record();
-            change_volume(target, event == VOLUME_UP, source);
-            break;
-        }
-        default:
+        case VOLUME_CHANGE:
+            if (remote_source(source))
+                handle_volume_change(event);
             break;
     }
 }
 
+// state_machine.c — периодическое обслуживание режимов
+static void service_siren(app_mode_t mode)
+{
+    if (mode_is_active(mode) && process_siren() == HANDLER_ERROR)
+        stop_mode(mode, STOP_ABORT);
+}
+
+static void service_receive(void)
+{
+    /* После освобождения тракта проверяем текущий уровень TRK. */
+    if (!mode_is_active(RECEIVE))
+    {
+        if (receive_requested() && !app.receive_start_failed)
+            system_event(RECEIVE_START);
+
+        return;
+    }
+
+    if (app.receive_mode != RECEIVE_AUTO || !app.last_trk)
+        return;
+
+    const uint32_t timeout_ms = (uint32_t)settings.receive_time * 1000U;
+
+    if (interval_expired(uptime_ms, app.receive_timeout_started_ms, timeout_ms))
+        system_event(RECEIVE_FINISHED);
+}
+
+static void service_announce(void)
+{
+    if (!mode_is_active(ANNOUNCE))
+        return;
+
+    if (!sd_is_available())
+    {
+        /* Минимальная индикация нужна только при старте без карты. */
+        if (!sd_minimum_active(ANNOUNCE))
+            stop_mode(ANNOUNCE, STOP_FINISH);
+
+        return;
+    }
+
+    if (app.modes[ANNOUNCE].source != OUTSOURCE)
+    {
+        if (process_manual_announce() != HANDLER_PROCESSING)
+            stop_mode(ANNOUNCE, STOP_FINISH);
+
+        return;
+    }
+
+    const handler_responce_t result = process_announce();
+
+    if (result == HANDLER_PROCESSING)
+        return;
+
+    if (result == HANDLER_FINISHED)
+        printf("ANNOUNCE FILE FINISHED: %s\r\n", app.auto_announce_file.pathfile);
+
+    /* После ошибки файла также завершаем текущее объявление. */
+    system_event(ANNOUNCE_FINISHED);
+}
+
+static void service_phrase(void)
+{
+    if (!mode_is_active(PHRASE))
+        return;
+
+    const handler_responce_t result = process_phrase();
+
+    if (result == HANDLER_FINISHED)
+        system_event(PHRASE_FINISHED);
+    else if (result == HANDLER_ERROR)
+        system_event(PHRASE_ERROR);
+}
+
+static void service_record(void)
+{
+    if (!mode_is_active(RECORD))
+        return;
+
+    const handler_responce_t result = process_record();
+
+    if (result == HANDLER_FINISHED)
+        stop_mode(RECORD, STOP_FINISH);
+    else if (result == HANDLER_ERROR)
+        system_event(RECORD_ERROR);
+}
+
+/* Автообъявления остаются включёнными и во время паузы между файлами. */
+static void schedule_auto_announce(void)
+{
+    if (!app.auto_announce_1 && !app.auto_announce_2)
+        return;
+
+    if (!sd_is_available())
+    {
+        /* При старте без карты даём закончиться индикации автообъявления. */
+        if (!app.modes[ANNOUNCE].started_without_sd
+            || app.modes[ANNOUNCE].source != OUTSOURCE
+        )
+            disable_auto_announce();
+
+        return;
+    }
+
+    if (app.record_storage_locked)
+        return;
+
+    if (mode_is_active(ANNOUNCE) && app.modes[ANNOUNCE].source == OUTSOURCE)
+        return;
+
+    if (app.auto_announce_waiting)
+    {
+        if (!interval_expired(
+                uptime_ms,
+                app.auto_announce_wait_started_ms,
+                app.auto_announce_wait_ms
+            )
+        )
+            return;
+
+        app.auto_announce_waiting = false;
+    }
+
+    if (!announce_sequence_next(&app.auto_announce_sequence, &app.auto_announce_file))
+    {
+        system_event(AUTO_ANNOUNCE_FINISHED);
+        return;
+    }
+
+    system_event(ANNOUNCE_START);
+
+    /* После отказа в запуске выдерживаем паузу. При потере карты прекращаем попытки. */
+    if (!sd_is_available())
+        disable_auto_announce();
+    else if (!mode_is_active(ANNOUNCE) || app.modes[ANNOUNCE].source != OUTSOURCE)
+        start_auto_announce_delay();
+}
+
 static void process_state_logic(void)
 {
-    if (mode_is_active(ALERT) && process_siren() == HANDLER_ERROR) stop_mode(ALERT, STOP_ABORT);
-    if (mode_is_active(ACHTUNG) && process_siren() == HANDLER_ERROR) stop_mode(ACHTUNG, STOP_ABORT);
-    /* Проверяем уровень TRK и после возврата в AUTO, и после освобождения тракта. */
-    if (!mode_is_active(RECEIVE) && receive_requested() && !app.receive_start_failed)
-        process_state_event(RECEIVE_START, OUTSOURCE, NO_BUTTON);
-    else if (mode_is_active(RECEIVE) && app.receive_mode == RECEIVE_AUTO && app.last_trk &&
-             interval_expired(uptime_ms, app.receive_timeout_started_ms,
-                              (uint32_t)settings.receive_time * 1000U))
-        process_state_event(RECEIVE_FINISHED, OUTSOURCE, NO_BUTTON);
-    if (mode_is_active(ANNOUNCE))
-    {
-        if (!sd_is_available())
-        {
-            /* При потере карты во время работы нет минимальной задержки. */
-            if (!sd_minimum_active(ANNOUNCE)) stop_mode(ANNOUNCE, STOP_FINISH);
-        }
-        else if (app.modes[ANNOUNCE].source == OUTSOURCE)
-        {
-            handler_responce_t result = process_announce();
+    /* Каждый обработчик видит изменения, сделанные предыдущим в этом же цикле. */
+    service_siren(ALERT);
+    service_siren(ACHTUNG);
+    service_receive();
 
-            if (result != HANDLER_PROCESSING)
-            {
-                if (result == HANDLER_FINISHED)
-                {
-                    printf("ANNOUNCE FILE FINISHED: %s\r\n", app.auto_announce_file.pathfile);
-                }
+    service_announce();
+    service_phrase();
+    service_record();
 
-                process_state_event(ANNOUNCE_FINISHED, OUTSOURCE, NO_BUTTON);
-            }
-        }
-        else if (process_manual_announce() != HANDLER_PROCESSING)
-        {
-            stop_mode(ANNOUNCE, STOP_FINISH);
-        }
-    }
-    if (mode_is_active(PHRASE))
-    {
-        handler_responce_t result = process_phrase();
-
-        if (result == HANDLER_FINISHED)
-            process_state_event(PHRASE_FINISHED, OUTSOURCE, NO_BUTTON);
-        else if (result == HANDLER_ERROR)
-            process_state_event(PHRASE_ERROR, OUTSOURCE, NO_BUTTON);
-    }
-    if (mode_is_active(RECORD))
-    {
-        handler_responce_t result = process_record();
-        if (result == HANDLER_FINISHED) stop_mode(RECORD, STOP_FINISH);
-        else if (result == HANDLER_ERROR)
-            process_state_event(RECORD_ERROR, OUTSOURCE, NO_BUTTON);
-    }
     if (app.unlock_record && process_record_unlock() == HANDLER_FINISHED)
-        process_state_event(RECORD_UNLOCK_EXPIRED, OUTSOURCE, NO_BUTTON);
+        system_event(RECORD_UNLOCK_EXPIRED);
 
-    if (app.auto_announce_1 || app.auto_announce_2)
-    {
-        if (!sd_is_available())
-        {
-            /* При потере SD в паузе не начинать новое объявление. */
-            if (!app.modes[ANNOUNCE].started_without_sd || app.modes[ANNOUNCE].source != OUTSOURCE)
-                disable_auto_announce();
-            return;
-        }
-
-        handler_responce_t result = process_auto_announce();
-
-        if (result == HANDLER_ERROR)
-        {
-            process_state_event(AUTO_ANNOUNCE_FINISHED, OUTSOURCE, NO_BUTTON);
-        }
-        else if (result == HANDLER_PROCESSING)
-        {
-            process_state_event(ANNOUNCE_START, OUTSOURCE, NO_BUTTON);
-            app.auto_announce_file_ready = false;
-
-            /* При потере SD не планируем следующий файл. */
-            if (!sd_is_available())
-            {
-                disable_auto_announce();
-            }
-            else if (!mode_is_active(ANNOUNCE) || app.modes[ANNOUNCE].source != OUTSOURCE)
-            {
-                start_auto_announce_delay();
-            }
-        }
-    }
+    /* При нулевой паузе следующий файл может стартовать в том же цикле. */
+    schedule_auto_announce();
 }
 
 // Сухой контакт ППК
@@ -2208,11 +2605,11 @@ static void process_achtung_button(void)
 
     if (!current_signal)
     {
-        process_state_event(ACHTUNG_PRESSED, OUTSOURCE, NO_BUTTON);
+        system_event(ACHTUNG_PRESSED);
     }
     else
     {
-        process_state_event(ACHTUNG_RELEASED, OUTSOURCE, NO_BUTTON);
+        system_event(ACHTUNG_RELEASED);
     }
 }
 
@@ -2230,11 +2627,11 @@ static void process_trk_button(void)
 
     if (!current_signal)
     {
-        process_state_event(TRK_PRESSED, OUTSOURCE, NO_BUTTON);
+        system_event(TRK_PRESSED);
     }
     else
     {
-        process_state_event(TRK_RELEASED, OUTSOURCE, NO_BUTTON);
+        system_event(TRK_RELEASED);
     }
 }
 
@@ -2276,8 +2673,8 @@ static void set_indication(uint8_t *indication, uint16_t mask, indication_t valu
 
 static bool mode_visible_on(app_mode_t mode, source_t source)
 {
-    return mode_is_active(mode) &&
-           (app.modes[mode].source == source || app.modes[mode].source == OUTSOURCE);
+    return mode_is_active(mode)
+        && (app.modes[mode].source == source || app.modes[mode].source == OUTSOURCE);
 }
 
 static void update_remote_indication(source_t source, uint8_t *previous)
@@ -2287,6 +2684,7 @@ static void update_remote_indication(source_t source, uint8_t *previous)
     // Общие настройки действуют на обоих пультах.
     if (app.auto_announce_1)
         set_indication(indication, LED_F1, INDICATION_AUTO_ANNOUNCE);
+
     if (app.auto_announce_2)
         set_indication(indication, LED_F2, INDICATION_AUTO_ANNOUNCE);
 
@@ -2296,9 +2694,11 @@ static void update_remote_indication(source_t source, uint8_t *previous)
         if (mode_visible_on(mode, source))
             set_indication(indication, transmission_led_for_mode(mode) | LED_MICRO, INDICATION_ON);
     }
+
     if (mode_visible_on(ANNOUNCE, source))
         set_indication(indication, announce_led_mask(app.announce_button,
                                                     app.announce_channels), INDICATION_ON);
+
     if (mode_visible_on(PHRASE, source))
         set_indication(indication, phrase_led_mask(app.phrase_number,
                                                   (app_mode_t)app.phrase_output), INDICATION_ON);
@@ -2314,6 +2714,7 @@ static void update_remote_indication(source_t source, uint8_t *previous)
     // Разрешение записи общее, сама запись имеет владельца.
     if (app.unlock_record)
         set_indication(indication, LED_F1 | LED_F2, INDICATION_RECORD_UNLOCK);
+
     if (mode_visible_on(RECORD, source))
     {
         set_indication(indication, app.record_button == B_F1 ? LED_F1 : LED_F2, INDICATION_RECORD);
@@ -2333,6 +2734,7 @@ static void update_remote_indication(source_t source, uint8_t *previous)
             continue;
 
         uint16_t bit = (uint16_t)(1U << i);
+
         if (indication[i] <= INDICATION_ON)
             LedBlink_Set(source, bit, indication[i] == INDICATION_ON);
         else
@@ -2341,6 +2743,7 @@ static void update_remote_indication(source_t source, uint8_t *previous)
             LedBlink_Start(source, bit, LED_BLINK_FOREVER,
                            indication_period_ms[indication[i]]);
         }
+
         previous[i] = indication[i];
     }
 }
@@ -2348,6 +2751,7 @@ static void update_remote_indication(source_t source, uint8_t *previous)
 static void update_indication(void)
 {
     static uint8_t previous[2][LED_COUNT];
+
     update_remote_indication(REMOTE_1, previous[0]);
     update_remote_indication(REMOTE_2, previous[1]);
 }

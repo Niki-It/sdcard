@@ -29,7 +29,7 @@
 #define DEBOUNCE_PERIOD_MS          1U
 #define ACHTUNG_DEBOUNCE_THRESHOLD  5U
 #define TRK_DEBOUNCE_THRESHOLD      15U
-#define BUTTON_COMBO_TIMEOUT_MS     150U
+#define BUTTON_COMBO_TIMEOUT_MS     75U
 #define VOLUME_FEEDBACK_MS          200U
 #define ACHTUNG_INITIAL_LEVEL       true
 #define TRK_INITIAL_LEVEL           true

@@ -103,7 +103,9 @@ bool aic3104_volume_step_down(uint8_t *attenuation_step)
 
 static uint8_t aic3104_route_value(uint8_t hardware)
 {
-    if (hardware > AIC3104_VOLUME_MAX_CODE) hardware = AIC3104_VOLUME_MAX_CODE;
+    /* Кодек сам заглушает маршрут при 118. D7 остаётся равным 1,
+     * поэтому следующий шаг громкости проходит обычную проверку маршрута. */
+    if (hardware > AIC3104_VOLUME_MAX_CODE) hardware = AIC3104_VOLUME_MUTE_CODE;
     return AIC3104_ROUTE_ENABLE | hardware;
 }
 
@@ -119,7 +121,7 @@ bool aic3104_apply_volume(uint8_t routes, uint8_t hardware)
     };
     uint8_t previous[5] = {0};
     uint8_t buf[2] = {0, AIC3104_PAGE_0};
-    if (hardware > AIC3104_VOLUME_MAX_CODE || routes == 0U || (routes & 0xE0U)) return false;
+    if (hardware > AIC3104_VOLUME_MUTE_CODE || routes == 0U || (routes & 0xE0U)) return false;
     if (i2c_master_tx(AIC3104_I2C_ADDR, buf, 2, I2C_TIMEOUT_MS) != 0) return false;
     for (unsigned i = 0; i < 5; ++i)
     {
@@ -199,7 +201,7 @@ void aic3104_line1rp_hprout_bypass_stop(void)
  * R93 bit 2 is reserved, so use 0x00 for OFF (not HP's 0x04). */
 bool aic3104_line1lp_right_lop_bypass(uint8_t hardware)
 {
-    if (hardware > AIC3104_VOLUME_MAX_CODE) return false;
+    if (hardware > AIC3104_VOLUME_MUTE_CODE) return false;
     const uint8_t setup[][2] = {
         {0, AIC3104_PAGE_0},
         {AIC3104_REG_RIGHT_LOP_LEVEL, 0x00},
@@ -291,7 +293,7 @@ void aic3104_i2s_hplout(uint8_t hardware)
  * Общие регистры R7/R37 изменяются только в части правого DAC. */
 bool aic3104_i2s_right_lop(uint8_t hardware)
 {
-    if (hardware > AIC3104_VOLUME_MAX_CODE) return false;
+    if (hardware > AIC3104_VOLUME_MUTE_CODE) return false;
 
     uint8_t page[2] = {0, AIC3104_PAGE_0};
 

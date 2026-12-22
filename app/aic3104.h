@@ -58,6 +58,8 @@ void aic3104_i2s_right_lop_stop(void);
  * 0 ступеней ослабления = максимум, STEP_COUNT = минимум громкости.
  * Коды 118..127 означают Mute и не входят в диапазон регулировки. */
 #define AIC3104_VOLUME_MAX_CODE        117U
+/* С D7 получается 0xF6. Значение 0xFF оставляем для ошибки чтения. */
+#define AIC3104_VOLUME_MUTE_CODE       118U
 #ifndef AIC3104_VOLUME_STEP_CODE
 #define AIC3104_VOLUME_STEP_CODE       4U  /* 2 дБ */
 #endif
@@ -95,7 +97,7 @@ uint8_t aic3104_volume_code(bool file_playback, uint8_t attenuation_step);
  * false: граница или неверный аргумент, значение не изменяется. */
 bool aic3104_volume_step_up(uint8_t *attenuation_step);
 bool aic3104_volume_step_down(uint8_t *attenuation_step);
-/* Применение готового аппаратного кода 0..117 (не логической ступени). */
+/* Код 0..117 задаёт ослабление, 118 оставляет маршрут включённым без звука. */
 bool aic3104_apply_volume(uint8_t routes, uint8_t hardware);
 
 #endif

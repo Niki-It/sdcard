@@ -13,6 +13,16 @@
 #define VOLUME_OPER_BYPASS_BASE_DB   (-20) // ПРМ, аналоговый вход
 #define VOLUME_OPER_FILE_BASE_DB     (-25) // Ф1/Ф2 на ПРМ, включая базовые -5 дБ
 
+/* Дополнительное ослабление для стенда, целые дБ. 0 отключает поправку.
+ * На ГГС/АПБ поправка распространяется также на ALERT и ACHTUNG.
+ * Выбирается только одна поправка. В EEPROM она не записывается. */
+#ifndef VOLUME_ALL_MINUS
+#define VOLUME_ALL_MINUS             (-23) // ГГС1, ГГС2, АПБ, ПРД и файлы на них
+#endif
+#ifndef VOLUME_OPER_MINUS
+#define VOLUME_OPER_MINUS            (-3)  // ПРМ и файлы на ОПЕР
+#endif
+
 /* 0 — громкость по каналу, 1 — отдельная громкость Ф1/Ф2 */
 #define PHRASE_VOLUME_POLICY 0
 
@@ -462,7 +472,11 @@ static void deactivate_mode(app_mode_t mode)
     printf("END %s\r\n", mode_names[mode]);
 }
 
-/* Проверка настроек: коды 118..127 означают Mute. */
+/* Базовая шкала должна помещаться в 0..117. Дополнительное ослабление
+ * может вывести часть ступеней в Mute, поэтому проверяется отдельно. */
+#if VOLUME_ALL_MINUS > 0 || VOLUME_OPER_MINUS > 0
+#error "Volume offsets must be zero or negative"
+#endif
 #if VOLUME_STEP_DB < 1 || VOLUME_STEP_DB > 58 || \
     VOLUME_STEP_COUNT < 1 || VOLUME_STEP_COUNT > 58 || \
     VOLUME_FILE_BASE_DB > 0 || VOLUME_FILE_BASE_DB < -58 || \
@@ -496,6 +510,15 @@ static bool volume_is_file(volume_target_t target)
            target == VOLUME_ALERT || target == VOLUME_ACHTUNG;
 }
 
+/* Смещение только на выходе. Не приводим сумму к uint8_t до проверки:
+ * даже при большом ослаблении код не должен переполниться и вернуть звук. */
+static uint8_t output_volume_code(int code, int minus_db)
+{
+    const int64_t shifted = (int64_t)code - 2LL * minus_db;
+    return shifted > AIC3104_VOLUME_MAX_CODE ? AIC3104_VOLUME_MUTE_CODE
+                                             : (uint8_t)shifted;
+}
+
 /* ОПЕР: сохраняем шаг 4 кода на всех 16 уровнях без коррекции по дБ.
  * Код фразы уже включает базу файла. Заменяем её базой ОПЕР только
  * при выводе в регистр, формат данных EEPROM остаётся прежним. */
@@ -504,7 +527,7 @@ static uint8_t oper_volume_code(uint8_t code, bool file_playback)
     const int base_code = -2 * (file_playback ? VOLUME_OPER_FILE_BASE_DB
                                              : VOLUME_OPER_BYPASS_BASE_DB);
     const int offset = (int)code - (file_playback ? VOLUME_FILE_BASE_CODE : 0);
-    return (uint8_t)(base_code + offset);
+    return output_volume_code(base_code + offset, VOLUME_OPER_MINUS);
 }
 
 /* Проценты -> целые дБ -> аппаратный код ослабления. */
@@ -597,7 +620,7 @@ static void playback_set_i2s(uint8_t channels, bool enabled, uint8_t hardware)
         {
             if (enabled)
             {
-                line->start_i2s(hardware);
+                line->start_i2s(output_volume_code(hardware, VOLUME_ALL_MINUS));
             }
             else
             {
@@ -766,7 +789,8 @@ static void start_transmission(app_mode_t mode, source_t source)
 
     mux_select(line->mux_number, input);
     swich_relay(line->relay_number, transmission_relay_for_mode(mode));
-    line->start_bypass(app.volume[transmission_volume_target(mode)]);
+    const uint8_t code = app.volume[transmission_volume_target(mode)];
+    line->start_bypass(output_volume_code(code, VOLUME_ALL_MINUS));
     unmute_amplifiers(line->amplifier_channel);
 
     activate_mode(mode, source, true);
@@ -1010,7 +1034,7 @@ static bool start_phrase(source_t source, uint8_t number, app_mode_t output,
                 mute_amplifier(line->amplifier_channel);
                 swich_relay(line->relay_number, transmission_relay_for_mode(output));
             }
-            line->start_i2s(hardware);
+            line->start_i2s(output_volume_code(hardware, VOLUME_ALL_MINUS));
         }
 
         FRESULT result = audio_playback_start(filename);
@@ -1269,7 +1293,8 @@ static void change_volume(volume_target_t target, bool increase, source_t source
 
     uint8_t routes = volume_routes(target);
     const uint8_t hardware = target == VOLUME_RECEIVE
-                             ? oper_volume_code((uint8_t)next, false) : (uint8_t)next;
+                             ? oper_volume_code((uint8_t)next, false)
+                             : output_volume_code(next, VOLUME_ALL_MINUS);
     if (routes != 0U && !aic3104_apply_volume(routes, hardware))
     {
         printf("VOLUME ERROR: target=%u\r\n", (unsigned)target);
@@ -1285,8 +1310,9 @@ static void change_volume(volume_target_t target, bool increase, source_t source
     /* При ошибке Flash оставляем уже применённую громкость до выключения. */
     if (EEPROM_Write((uint16_t)target, (uint32_t)next) != EEPROM_OK)
         printf("EEPROM WRITE ERROR: target=%u\r\n", (unsigned)target);
-    printf("VOLUME: target=%u hardware=%u\r\n",
-           (unsigned)target, (unsigned)hardware);
+    printf("VOLUME: target=%u code=%u hardware=%u%s\r\n",
+           (unsigned)target, (unsigned)next, (unsigned)hardware,
+           hardware == AIC3104_VOLUME_MUTE_CODE ? " MUTE" : "");
 }
 
 /* Периодические обработчики не содержат блокирующих ожиданий. */

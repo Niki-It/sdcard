@@ -16,12 +16,9 @@
 /* Дополнительное ослабление для стенда, целые дБ. 0 отключает поправку.
  * На ГГС/АПБ поправка распространяется также на ALERT и ACHTUNG.
  * Выбирается только одна поправка. В EEPROM она не записывается. */
-#ifndef VOLUME_ALL_MINUS
-#define VOLUME_ALL_MINUS             (-23) // ГГС1, ГГС2, АПБ, ПРД и файлы на них
-#endif
-#ifndef VOLUME_OPER_MINUS
-#define VOLUME_OPER_MINUS            (-3)  // ПРМ и файлы на ОПЕР
-#endif
+
+#define VOLUME_ALL_MINUS             (-20) // ГГС1, ГГС2, АПБ, ПРД и файлы на них
+#define VOLUME_OPER_MINUS            (-10)  // ПРМ и файлы на ОПЕР
 
 /* 0 — громкость по каналу, 1 — отдельная громкость Ф1/Ф2 */
 #define PHRASE_VOLUME_POLICY 0

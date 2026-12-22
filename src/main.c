@@ -214,6 +214,8 @@ typedef struct
     uint8_t phrase_number;
     int phrase_output;
     uint8_t phrase_channel;
+    /* Кнопки, уже сработавшие при переходе из bypass. До отпускания, по пультам. */
+    uint16_t phrase_consumed[2];
     // режим записи
     bool unlock_record;
     uint32_t unlock_record_started_ms;
@@ -966,7 +968,8 @@ static volume_target_t phrase_volume_target(uint8_t number, app_mode_t output)
 #endif
 }
 
-static bool start_phrase(source_t source, uint8_t number, app_mode_t output, uint8_t channel)
+static bool start_phrase(source_t source, uint8_t number, app_mode_t output,
+                         uint8_t channel, bool from_bypass)
 {
     if (number != 1U && number != 2U) return false;
     bool oper = channel == CHANNEL_PRM;
@@ -978,7 +981,9 @@ static bool start_phrase(source_t source, uint8_t number, app_mode_t output, uin
     }
     else if (line == NULL || line->channel_mask != channel) return false;
 
-    if (sd_is_available())
+    const bool available = sd_is_available();
+    if (from_bypass && !available) return false;
+    if (available)
     {
         if (app.record_storage_locked) return false;
 
@@ -1003,8 +1008,16 @@ static bool start_phrase(source_t source, uint8_t number, app_mode_t output, uin
         }
         else
         {
-            mute_amplifier(line->amplifier_channel);
-            swich_relay(line->relay_number, transmission_relay_for_mode(output));
+            if (from_bypass)
+            {
+                /* Направление реле не меняется. Останавливаем только свою линию. */
+                end_transmission(output);
+            }
+            else
+            {
+                mute_amplifier(line->amplifier_channel);
+                swich_relay(line->relay_number, transmission_relay_for_mode(output));
+            }
             line->start_i2s(hardware);
         }
 
@@ -1019,6 +1032,8 @@ static bool start_phrase(source_t source, uint8_t number, app_mode_t output, uin
             else line->stop_i2s();
 
             playback_restore_usb();
+            /* Файл не запустился: возвращаем ещё удерживаемую передачу. */
+            if (from_bypass) start_transmission(output, source);
             return false;
         }
 
@@ -1030,7 +1045,9 @@ static bool start_phrase(source_t source, uint8_t number, app_mode_t output, uin
     app.phrase_number = number;
     app.phrase_output = (int)output;
     app.phrase_channel = channel;
-    activate_file_mode(PHRASE, source, false);
+    activate_mode(PHRASE, source, false);
+    app.modes[PHRASE].started_without_sd = !available;
+    app.modes[PHRASE].started_ms = uptime_ms;
     return true;
 }
 static void end_phrase(void)
@@ -1496,10 +1513,84 @@ static void process_volume_combo(FlushContext context)
         process_state_event(up ? VOLUME_UP : VOLUME_DOWN, context.source, button);
 }
 
-/* Преобразование комбинаций не проверяет состояние машины.
- * Каждое правило — независимый if с полным условием. */
+/* Сборщик может повторять LONG при изменении комбинации. После запуска
+ * фразы ни канал, ни удерживаемая Ф не должны включиться повторно.
+ * NO_EVENT пропускаем дальше, в том числе для учёта кнопок громкости. */
+static void filter_phrase_holds(FlushContext *context)
+{
+    if (!remote_source(context->source)) return;
+    unsigned index = context->source == REMOTE_1 ? 0U : 1U;
+    uint16_t *consumed = &app.phrase_consumed[index];
+    if ((*consumed & context->mask) == 0U) return;
+    for (unsigned i = 0; i < BUTTON_COMBO_COUNT; ++i)
+    {
+        uint16_t bit = (uint16_t)(1U << i);
+        if ((*consumed & context->mask & bit) == 0U) continue;
+        if (context->events[i] == NO_EVENT)
+            *consumed &= (uint16_t)~bit;
+        else if (context->events[i] == LONG_EVENT)
+        {
+            context->mask &= (uint16_t)~bit;
+            --context->count;
+        }
+    }
+}
+
+/* Ф1/Ф2 приходит отдельно или вместе с LONG уже включённого канала.
+ * Таймер комбинаций не ограничивает время с начала передачи. */
+static bool process_held_phrase(FlushContext context)
+{
+    if (!remote_source(context.source) || context.count == 0U || context.count > 2U)
+        return false;
+    bool f1 = context_has(context, B_F1, SHORT_EVENT) || context_has(context, B_F1, LONG_EVENT);
+    bool f2 = context_has(context, B_F2, SHORT_EVENT) || context_has(context, B_F2, LONG_EVENT);
+    if (f1 == f2) return false;
+
+    static const struct {
+        uint8_t key;
+        app_mode_t mode;
+        app_event_t first, second;
+    } targets[] = {
+        {B_GGS1, GGS1, PHRASE_1_GGS1, PHRASE_2_GGS1},
+        {B_GGS2, GGS2, PHRASE_1_GGS2, PHRASE_2_GGS2},
+        {B_APB,  APB1, PHRASE_1_APB1, PHRASE_2_APB1},
+        {B_PRD,  APB2, PHRASE_1_APB2, PHRASE_2_APB2}
+    };
+    unsigned index = context.source == REMOTE_1 ? 0U : 1U;
+    int held = held_mode_button(app.volume_keys[index].held & ~app.phrase_consumed[index]);
+    for (unsigned i = 0U; i < sizeof(targets) / sizeof(targets[0]); ++i)
+    {
+        uint8_t key = targets[i].key;
+        if (held != key) continue;
+        bool released = context_has(context, key, NO_EVENT);
+        if (context.count == 2U && !context_has(context, key, LONG_EVENT) && !released)
+            return false;
+        app_mode_t mode = targets[i].mode;
+        if (!mode_is_active(mode) || app.modes[mode].source != context.source)
+            return false;
+
+        process_state_event(f1 ? targets[i].first : targets[i].second, context.source, key);
+        int fn = f1 ? B_F1 : B_F2;
+        if (context_has(context, fn, LONG_EVENT))
+            app.phrase_consumed[index] |= (uint16_t)(1U << fn);
+        /* Если отпускание попало в тот же пакет, его ещё нужно обработать. */
+        if (released)
+            app.phrase_consumed[index] &= (uint16_t)~(1U << key);
+        return !released;
+    }
+    return false;
+}
+
 void flush_combo(FlushContext context)
 {
+    filter_phrase_holds(&context);
+    if (context.count == 0U) return;
+    if (process_held_phrase(context))
+    {
+        process_volume_combo(context);
+        return;
+    }
+
     int record_button = NO_BUTTON;
     if (context.count == 1U &&
         (context_has(context, B_F1, LONG_EVENT) || context_has(context, B_F1, NO_EVENT)))
@@ -1964,18 +2055,32 @@ static void process_state_event(app_event_t event, source_t source, int button)
                 case PHRASE_2_APB2: number = 2U; output = APB2; channel = CHANNEL_2; break;
                 default: return;
             }
-            if ((channel == CHANNEL_PRM && mode_is_active(RECEIVE)) ||
+            /* Для двух коротких нажатий по-прежнему нужен свободный канал.
+             * Заменить действующий bypass может только его владелец. */
+            bool from_bypass = button != NO_BUTTON;
+            if (from_bypass)
+            {
+                if (channel == CHANNEL_PRM || !mode_is_active(output) ||
+                    app.modes[output].source != source || !app.modes[output].is_holding ||
+                    !sd_is_available() || app.record_storage_locked ||
+                    !record_phrase_available(record_files[number - 1U].filename)) return;
+            }
+            else if ((channel == CHANNEL_PRM && mode_is_active(RECEIVE)) ||
                 (channel == CHANNEL_1 && (mode_is_active(GGS1) || mode_is_active(APB1))) ||
                 (channel == CHANNEL_2 && (mode_is_active(GGS2) || mode_is_active(APB2)))) return;
 
             if (mode_is_active(ANNOUNCE))
             {
-                if (sd_is_available() && (app.record_storage_locked ||
+                if (!from_bypass && sd_is_available() && (app.record_storage_locked ||
                     !record_phrase_available(record_files[number - 1U].filename))) return;
                 end_announce();
             }
 
-            start_phrase(source, number, output, channel);
+            if (start_phrase(source, number, output, channel, from_bypass) && from_bypass)
+            {
+                unsigned index = source == REMOTE_1 ? 0U : 1U;
+                app.phrase_consumed[index] |= (uint16_t)(1U << button);
+            }
             break;
         }
 

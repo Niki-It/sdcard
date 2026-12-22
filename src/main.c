@@ -16,9 +16,12 @@
 /* Дополнительное ослабление для стенда, целые дБ. 0 отключает поправку.
  * На ГГС/АПБ поправка распространяется также на ALERT и ACHTUNG.
  * Выбирается только одна поправка. В EEPROM она не записывается. */
-
-#define VOLUME_ALL_MINUS             (-20) // ГГС1, ГГС2, АПБ, ПРД и файлы на них
-#define VOLUME_OPER_MINUS            (-10)  // ПРМ и файлы на ОПЕР
+#ifndef VOLUME_ALL_MINUS
+#define VOLUME_ALL_MINUS             0     // ГГС1, ГГС2, АПБ, ПРД и файлы на них
+#endif
+#ifndef VOLUME_OPER_MINUS
+#define VOLUME_OPER_MINUS            0     // ПРМ и файлы на ОПЕР
+#endif
 
 /* 0 — громкость по каналу, 1 — отдельная громкость Ф1/Ф2 */
 #define PHRASE_VOLUME_POLICY 0
@@ -2339,12 +2342,14 @@ static void update_remote_indication(source_t source, uint8_t *previous)
         set_indication(indication, phrase_led_mask(app.phrase_number,
                                                   (app_mode_t)app.phrase_output), INDICATION_ON);
 
-    /* ПРМ общий для обоих пультов. В AUTO свет горит до конца тайм-аута. */
+    /* В AUTO активный приём виден на обоих пультах. Пока приёма нет,
+     * удержание ПРМ подсвечивает кнопку только на этом пульте. */
     if (app.receive_mode == RECEIVE_FORCED_ON)
         set_indication(indication, LED_PRM, INDICATION_RECEIVE_FORCED_ON);
     else if (app.receive_mode == RECEIVE_FORCED_OFF)
         set_indication(indication, LED_PRM, INDICATION_RECEIVE_FORCED_OFF);
-    else if (mode_is_active(RECEIVE))
+    else if (mode_is_active(RECEIVE) ||
+             app.prm_hold[source == REMOTE_1 ? 0U : 1U] != PRM_IDLE)
         set_indication(indication, LED_PRM, INDICATION_ON);
 
     // Разрешение записи общее, сама запись имеет владельца.

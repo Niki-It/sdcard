@@ -5,9 +5,13 @@
 #include "string.h"
 
 /* Настройка громкости */
-#define VOLUME_STEP_DB       2    // Шаг, дБ
-#define VOLUME_STEP_COUNT    15   // Количество шагов
-#define VOLUME_FILE_BASE_DB  (-5) // Базовая громкость файлов, дБ
+#define VOLUME_STEP_DB               2     // Шаг, дБ
+#define VOLUME_STEP_COUNT            15    // Количество шагов
+#define VOLUME_FILE_BASE_DB          (-5)  // Базовая громкость файлов на ГГС/АПБ, дБ
+
+/* ОПЕР (УМ3-5). Итоговые уровни на максимальной громкости, дБ. */
+#define VOLUME_OPER_BYPASS_BASE_DB   (-20) // ПРМ, аналоговый вход
+#define VOLUME_OPER_FILE_BASE_DB     (-25) // Ф1/Ф2 на ПРМ, включая базовые -5 дБ
 
 /* 0 — громкость по каналу, 1 — отдельная громкость Ф1/Ф2 */
 #define PHRASE_VOLUME_POLICY 0
@@ -16,6 +20,7 @@
 #define ACHTUNG_DEBOUNCE_THRESHOLD  5U
 #define TRK_DEBOUNCE_THRESHOLD      15U
 #define BUTTON_COMBO_TIMEOUT_MS     150U
+#define VOLUME_FEEDBACK_MS          200U
 #define ACHTUNG_INITIAL_LEVEL       true
 #define TRK_INITIAL_LEVEL           true
 #define INITIAL_ACTIVE_MODES        0U
@@ -217,6 +222,12 @@ typedef struct
     bool record_storage_locked;
     // громкость
     uint8_t volume[VOLUME_COUNT]; /* Код ослабления без D7. */
+    struct {
+        uint16_t held;              /* LONG до отпускания, раздельно по пультам. */
+        volume_target_t target;     /* Для короткой вспышки между пределами. */
+        uint16_t pulse_led;
+        uint32_t pulse_ms;
+    } volume_keys[2];
 } app_runtime_t;
 
 static const char *const mode_names[MODE_COUNT] = {
@@ -452,18 +463,22 @@ static void deactivate_mode(app_mode_t mode)
 /* Проверка настроек: коды 118..127 означают Mute. */
 #if VOLUME_STEP_DB < 1 || VOLUME_STEP_DB > 58 || \
     VOLUME_STEP_COUNT < 1 || VOLUME_STEP_COUNT > 58 || \
-    VOLUME_FILE_BASE_DB > 0 || VOLUME_FILE_BASE_DB < -58
+    VOLUME_FILE_BASE_DB > 0 || VOLUME_FILE_BASE_DB < -58 || \
+    VOLUME_OPER_BYPASS_BASE_DB > 0 || VOLUME_OPER_BYPASS_BASE_DB < -58 || \
+    VOLUME_OPER_FILE_BASE_DB > 0 || VOLUME_OPER_FILE_BASE_DB < -58
 #error "Invalid volume settings"
 #endif
 #if (2 * VOLUME_STEP_DB * VOLUME_STEP_COUNT) > AIC3104_VOLUME_MAX_CODE || \
-    (2 * (VOLUME_STEP_DB * VOLUME_STEP_COUNT - VOLUME_FILE_BASE_DB)) > AIC3104_VOLUME_MAX_CODE
+    (2 * (VOLUME_STEP_DB * VOLUME_STEP_COUNT - VOLUME_FILE_BASE_DB)) > AIC3104_VOLUME_MAX_CODE || \
+    (2 * (VOLUME_STEP_DB * VOLUME_STEP_COUNT - VOLUME_OPER_BYPASS_BASE_DB)) > AIC3104_VOLUME_MAX_CODE || \
+    (2 * (VOLUME_STEP_DB * VOLUME_STEP_COUNT - VOLUME_OPER_FILE_BASE_DB)) > AIC3104_VOLUME_MAX_CODE
 #error "Volume range exceeds codec non-mute codes 0..117"
 #endif
 #if PHRASE_VOLUME_POLICY != 0 && PHRASE_VOLUME_POLICY != 1
 #error "PHRASE_VOLUME_POLICY must be 0 or 1"
 #endif
 
-/* Один код ослабления = номинально 0,5 дБ. BYPASS: база 0 дБ. */
+/* В EEPROM один код соответствует 0,5 дБ. База BYPASS равна 0 дБ. */
 #define VOLUME_STEP_CODE       (VOLUME_STEP_DB * 2)
 #define VOLUME_RANGE_CODE      (VOLUME_STEP_CODE * VOLUME_STEP_COUNT)
 #define VOLUME_FILE_BASE_CODE  (-VOLUME_FILE_BASE_DB * 2)
@@ -477,6 +492,25 @@ static bool volume_is_file(volume_target_t target)
     return target == VOLUME_ANNOUNCE ||
            target == VOLUME_PHRASE_1 || target == VOLUME_PHRASE_2 ||
            target == VOLUME_ALERT || target == VOLUME_ACHTUNG;
+}
+
+/* В EEPROM сохраняем прежние коды. Для ОПЕР заменяем базу при выводе.
+ * В обеих политиках код фразы к этому моменту уже включает базу файлов. */
+static uint8_t oper_volume_code(uint8_t code, bool file_playback)
+{
+    const int base_db = file_playback ? VOLUME_OPER_FILE_BASE_DB : VOLUME_OPER_BYPASS_BASE_DB;
+    const int step_code = (int)code - (file_playback ? VOLUME_FILE_BASE_CODE : 0);
+    const int attenuation_db = step_code / 2 - base_db;
+
+    /* TLV320AIC3104, табл. 10-51. Начиная с 44 дБ выбираем ближайший
+     * код по таблице. Например, для 55 дБ код 108 даёт 55,3 дБ, а 110 даёт 58,3. */
+    static const uint8_t codes_44_to_58_db[] = {
+        87, 90, 92, 93, 95, 98, 99, 101, 104, 105, 107, 108, 109, 109, 110
+    };
+    if (attenuation_db >= 44 && attenuation_db <= 58)
+        return codes_44_to_58_db[attenuation_db - 44];
+
+    return (uint8_t)(2 * attenuation_db);
 }
 
 /* Проценты -> целые дБ -> аппаратный код ослабления. */
@@ -686,7 +720,8 @@ static void start_receive(void)
     mute_oper();
     /* Third physical input: X2 (X0/X1 are the two remotes). */
     switch_mux(SIG_TRK);
-    if (!aic3104_line1lp_right_lop_bypass(app.volume[VOLUME_RECEIVE]))
+    const uint8_t hardware = oper_volume_code(app.volume[VOLUME_RECEIVE], false);
+    if (!aic3104_line1lp_right_lop_bypass(hardware))
     {
         /* Повторяем настройку только по новой команде или сигналу TRK. */
         app.receive_start_failed = true;
@@ -959,7 +994,7 @@ static bool start_phrase(source_t source, uint8_t number, app_mode_t output, uin
         {
             mute_oper();
 
-            if (!aic3104_i2s_right_lop(hardware))
+            if (!aic3104_i2s_right_lop(oper_volume_code(hardware, true)))
             {
                 printf("PHRASE OPER: codec setup failed\r\n");
                 playback_restore_usb();
@@ -1152,16 +1187,69 @@ static uint8_t volume_routes(volume_target_t target)
     }
 }
 
+/* Общие правила выбора канала для регулировки и индикации.
+ * VOLUME_COUNT означает, что для этой кнопки сейчас нет регулировки. */
+static volume_target_t volume_target_for_button(source_t source, int button)
+{
+    if (!remote_source(source) || mode_is_active(ALERT) || mode_is_active(ACHTUNG))
+        return VOLUME_COUNT;
+
+    app_mode_t mode;
+    volume_target_t target;
+    switch (button)
+    {
+        case NO_BUTTON:
+            /* В AUTO без TRK одиночные +/− не меняют сохранённый уровень. */
+            if (app.receive_mode == RECEIVE_AUTO && !mode_is_active(RECEIVE))
+                return VOLUME_COUNT;
+            return VOLUME_RECEIVE;
+        case B_PRM:
+            return VOLUME_RECEIVE;
+        case B_GGS1: mode = GGS1; target = VOLUME_GGS1; break;
+        case B_GGS2: mode = GGS2; target = VOLUME_GGS2; break;
+        case B_APB:  mode = APB1; target = VOLUME_APB1; break;
+        case B_PRD:  mode = APB2; target = VOLUME_APB2; break;
+        case B_F1:
+        case B_F2:
+            if (mode_is_active(RECORD))
+            {
+#if PHRASE_VOLUME_POLICY == 1
+                if (button != app.record_button) return VOLUME_COUNT;
+                mode = RECORD;
+                target = button == B_F1 ? VOLUME_PHRASE_1 : VOLUME_PHRASE_2;
+#else
+                return VOLUME_COUNT;
+#endif
+            }
+            else
+            {
+                if (button != app.announce_button) return VOLUME_COUNT;
+                mode = ANNOUNCE;
+                target = VOLUME_ANNOUNCE;
+            }
+            break;
+        default: return VOLUME_COUNT;
+    }
+
+    if (!mode_is_active(mode) || app.modes[mode].source != source ||
+        !app.modes[mode].is_holding)
+        return VOLUME_COUNT;
+    return target;
+}
+
+static int volume_base_code(volume_target_t target)
+{
+    return volume_is_file(target) ? VOLUME_FILE_BASE_CODE : 0;
+}
+
 static void change_volume(volume_target_t target, bool increase, source_t source)
 {
     if (target == VOLUME_ALERT || target == VOLUME_ACHTUNG)
         return;
 
-    int min_code = volume_is_file(target) ? VOLUME_FILE_BASE_CODE : 0;
+    int min_code = volume_base_code(target);
     int max_code = min_code + VOLUME_RANGE_CODE;
     int next = app.volume[target];
-
-    LedBlink_Start(source, increase ? LED_PLUS : LED_MINUS, 1, 200);
 
     next += increase ? -VOLUME_STEP_CODE : VOLUME_STEP_CODE;
 
@@ -1171,17 +1259,25 @@ static void change_volume(volume_target_t target, bool increase, source_t source
     if (next == app.volume[target]) return;
 
     uint8_t routes = volume_routes(target);
-    if (routes != 0U && !aic3104_apply_volume(routes, (uint8_t)next))
+    const uint8_t hardware = target == VOLUME_RECEIVE
+                             ? oper_volume_code((uint8_t)next, false) : (uint8_t)next;
+    if (routes != 0U && !aic3104_apply_volume(routes, hardware))
     {
         printf("VOLUME ERROR: target=%u\r\n", (unsigned)target);
         return;
     }
     app.volume[target] = (uint8_t)next;
+    /* На границах update_remote_indication() включает постоянный свет. */
+    unsigned index = source == REMOTE_1 ? 0U : 1U;
+    app.volume_keys[index].target = target;
+    app.volume_keys[index].pulse_ms = uptime_ms;
+    app.volume_keys[index].pulse_led = (next == min_code || next == max_code)
+        ? 0U : (increase ? LED_PLUS : LED_MINUS);
     /* При ошибке Flash оставляем уже применённую громкость до выключения. */
     if (EEPROM_Write((uint16_t)target, (uint32_t)next) != EEPROM_OK)
         printf("EEPROM WRITE ERROR: target=%u\r\n", (unsigned)target);
     printf("VOLUME: target=%u hardware=%u\r\n",
-           (unsigned)target, (unsigned)next);
+           (unsigned)target, (unsigned)hardware);
 }
 
 /* Периодические обработчики не содержат блокирующих ожиданий. */
@@ -1359,6 +1455,47 @@ static void process_prm_combo(FlushContext context)
     }
 }
 
+#define VOLUME_KEY_MASK ((1U << B_PLUS) | (1U << B_MINUS))
+
+/* Возвращаем кнопку режима, если удерживается ровно одна. */
+static int held_mode_button(uint16_t held)
+{
+    uint16_t modes = held & ~VOLUME_KEY_MASK;
+    if (modes == 0U) return NO_BUTTON;
+    for (unsigned i = 0; i < BUTTON_COMBO_COUNT; ++i)
+        if (modes == (1U << i)) return (int)i;
+    return BUTTON_COMBO_COUNT; /* Неоднозначный выбор, регулировки нет. */
+}
+
+static void process_volume_combo(FlushContext context)
+{
+    if (!remote_source(context.source)) return;
+    unsigned index = context.source == REMOTE_1 ? 0U : 1U;
+    uint16_t previous = app.volume_keys[index].held;
+    uint16_t held = previous & ~context.mask;
+    for (unsigned i = 0; i < BUTTON_COMBO_COUNT; ++i)
+        if (context_has(context, i, LONG_EVENT))
+            held |= (uint16_t)(1U << i);
+    app.volume_keys[index].held = held;
+
+    /* Сборщик добавляет уже удерживаемые LONG в новые комбинации.
+     * Повторное появление того же LONG до отпускания не даёт второй шаг. */
+    uint16_t keys = context.mask & VOLUME_KEY_MASK;
+    if (keys != (1U << B_PLUS) && keys != (1U << B_MINUS)) return;
+    bool up = keys == (1U << B_PLUS);
+    ButtonEvent event = context.events[up ? B_PLUS : B_MINUS];
+    if (event == LONG_EVENT && (previous & keys)) return;
+    if (event != SHORT_EVENT && event != DOUBLE_SHORT && event != LONG_EVENT)
+        return;
+
+    int button = held_mode_button(held);
+    if (context.count == 1U && button == NO_BUTTON)
+        process_state_event(up ? VOLUME_UP : VOLUME_DOWN, context.source, NO_BUTTON);
+    else if (context.count == 2U && button >= 0 && button < (int)BUTTON_COMBO_COUNT &&
+             context_has(context, (uint8_t)button, LONG_EVENT))
+        process_state_event(up ? VOLUME_UP : VOLUME_DOWN, context.source, button);
+}
+
 /* Преобразование комбинаций не проверяет состояние машины.
  * Каждое правило — независимый if с полным условием. */
 void flush_combo(FlushContext context)
@@ -1510,75 +1647,7 @@ void flush_combo(FlushContext context)
         context_has(context, B_PRD, SHORT_EVENT))
         process_state_event(PHRASE_2_APB2, context.source, NO_BUTTON);
 
-    if (context.count == 2U &&
-        context_has(context, B_GGS1, LONG_EVENT) &&
-        context_has(context, B_PLUS, SHORT_EVENT))
-        process_state_event(VOLUME_UP, context.source, B_GGS1);
-
-    if (context.count == 2U &&
-        context_has(context, B_GGS1, LONG_EVENT) &&
-        context_has(context, B_MINUS, SHORT_EVENT))
-        process_state_event(VOLUME_DOWN, context.source, B_GGS1);
-
-    if (context.count == 2U &&
-        context_has(context, B_GGS2, LONG_EVENT) &&
-        context_has(context, B_PLUS, SHORT_EVENT))
-        process_state_event(VOLUME_UP, context.source, B_GGS2);
-
-    if (context.count == 2U &&
-        context_has(context, B_GGS2, LONG_EVENT) &&
-        context_has(context, B_MINUS, SHORT_EVENT))
-        process_state_event(VOLUME_DOWN, context.source, B_GGS2);
-
-    if (context.count == 2U &&
-        context_has(context, B_APB, LONG_EVENT) &&
-        context_has(context, B_PLUS, SHORT_EVENT))
-        process_state_event(VOLUME_UP, context.source, B_APB);
-
-    if (context.count == 2U &&
-        context_has(context, B_APB, LONG_EVENT) &&
-        context_has(context, B_MINUS, SHORT_EVENT))
-        process_state_event(VOLUME_DOWN, context.source, B_APB);
-
-    if (context.count == 2U &&
-        context_has(context, B_PRD, LONG_EVENT) &&
-        context_has(context, B_PLUS, SHORT_EVENT))
-        process_state_event(VOLUME_UP, context.source, B_PRD);
-
-    if (context.count == 2U &&
-        context_has(context, B_PRD, LONG_EVENT) &&
-        context_has(context, B_MINUS, SHORT_EVENT))
-        process_state_event(VOLUME_DOWN, context.source, B_PRD);
-
-    if (context.count == 2U &&
-        context_has(context, B_PRM, LONG_EVENT) &&
-        context_has(context, B_PLUS, SHORT_EVENT))
-        process_state_event(VOLUME_UP, context.source, B_PRM);
-
-    if (context.count == 2U &&
-        context_has(context, B_PRM, LONG_EVENT) &&
-        context_has(context, B_MINUS, SHORT_EVENT))
-        process_state_event(VOLUME_DOWN, context.source, B_PRM);
-
-    if (context.count == 2U &&
-        context_has(context, B_F1, LONG_EVENT) &&
-        context_has(context, B_PLUS, SHORT_EVENT))
-        process_state_event(VOLUME_UP, context.source, B_F1);
-
-    if (context.count == 2U &&
-        context_has(context, B_F1, LONG_EVENT) &&
-        context_has(context, B_MINUS, SHORT_EVENT))
-        process_state_event(VOLUME_DOWN, context.source, B_F1);
-
-    if (context.count == 2U &&
-        context_has(context, B_F2, LONG_EVENT) &&
-        context_has(context, B_PLUS, SHORT_EVENT))
-        process_state_event(VOLUME_UP, context.source, B_F2);
-
-    if (context.count == 2U &&
-        context_has(context, B_F2, LONG_EVENT) &&
-        context_has(context, B_MINUS, SHORT_EVENT))
-        process_state_event(VOLUME_DOWN, context.source, B_F2);
+    process_volume_combo(context);
 }
 
 /* Общие условия запуска для ручных и автоматических объявлений. */
@@ -1921,46 +1990,11 @@ static void process_state_event(app_event_t event, source_t source, int button)
         case VOLUME_UP:
         case VOLUME_DOWN:
         {
-            if (!remote_source(source)) return;
-            app_mode_t mode;
-            volume_target_t target;
-            switch (button)
-            {
-                case B_GGS1: mode = GGS1; target = VOLUME_GGS1; break;
-                case B_GGS2: mode = GGS2; target = VOLUME_GGS2; break;
-                case B_APB: mode = APB1; target = VOLUME_APB1; break;
-                case B_PRD: mode = APB2; target = VOLUME_APB2; break;
-                case B_PRM:
-                    /* Удержание уже проверено в комбинации ПРМ с +/−. */
-                    if (mode_is_active(RECEIVE))
-                        change_volume(VOLUME_RECEIVE, event == VOLUME_UP, source);
-                    return;
-                case B_F1:
-                case B_F2:
-                    if (mode_is_active(RECORD))
-                    {
-#if PHRASE_VOLUME_POLICY == 1
-                        mode = RECORD;
-                        if (button != app.record_button) return;
-                        target = button == B_F1 ? VOLUME_PHRASE_1 : VOLUME_PHRASE_2;
-#else
-                        /* Регулировки в RECORD нет. Общее правило invalidation
-                         * в RECORD_CHECK_COMBINATION остаётся без изменений. */
-                        return;
-#endif
-                    }
-                    else
-                    {
-                        mode = ANNOUNCE;
-                        if (button != app.announce_button) return;
-                        target = VOLUME_ANNOUNCE;
-                    }
-                    break;
-                default: return;
-            }
-            if (!mode_is_active(mode) || app.modes[mode].source != source ||
-                !app.modes[mode].is_holding) return;
-            if (mode == RECORD && !app.record_invalid) invalidate_record();
+            volume_target_t target = volume_target_for_button(source, button);
+            if (target == VOLUME_COUNT) return;
+            if ((target == VOLUME_PHRASE_1 || target == VOLUME_PHRASE_2) &&
+                !app.record_invalid)
+                invalidate_record();
             change_volume(target, event == VOLUME_UP, source);
             break;
         }
@@ -2144,6 +2178,24 @@ static bool mode_visible_on(app_mode_t mode, source_t source)
            (app.modes[mode].source == source || app.modes[mode].source == OUTSOURCE);
 }
 
+/* Светодиоды +/− показывают предел выбранного канала. Коды ослабления
+ * растут при уменьшении громкости. Пределы считаем по логической шкале. */
+static uint16_t volume_indication(source_t source)
+{
+    unsigned index = source == REMOTE_1 ? 0U : 1U;
+    int button = held_mode_button(app.volume_keys[index].held);
+    volume_target_t target = volume_target_for_button(source, button);
+    if (target != app.volume_keys[index].target ||
+        interval_expired(uptime_ms, app.volume_keys[index].pulse_ms, VOLUME_FEEDBACK_MS))
+        app.volume_keys[index].pulse_led = 0U;
+
+    if (target == VOLUME_COUNT) return 0U;
+    int base = volume_base_code(target);
+    if (app.volume[target] == base) return LED_PLUS;
+    if (app.volume[target] == base + VOLUME_RANGE_CODE) return LED_MINUS;
+    return app.volume_keys[index].pulse_led;
+}
+
 static void update_remote_indication(source_t source, uint8_t *previous)
 {
     uint8_t indication[LED_COUNT] = {INDICATION_OFF};
@@ -2183,6 +2235,8 @@ static void update_remote_indication(source_t source, uint8_t *previous)
         set_indication(indication, app.record_button == B_F1 ? LED_F1 : LED_F2, INDICATION_RECORD);
         set_indication(indication, LED_MICRO, INDICATION_ON);
     }
+
+    set_indication(indication, volume_indication(source), INDICATION_ON);
 
     // Тревога перекрывает всю индикацию на обоих пультах.
     if (mode_is_active(ACHTUNG))

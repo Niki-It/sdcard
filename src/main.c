@@ -480,13 +480,13 @@ static void deactivate_mode(app_mode_t mode)
 #error "PHRASE_VOLUME_POLICY must be 0 or 1"
 #endif
 
-/* В EEPROM один код соответствует 0,5 дБ. База BYPASS равна 0 дБ. */
+/* Номинально один код соответствует 0,5 дБ. База BYPASS равна 0 дБ. */
 #define VOLUME_STEP_CODE       (VOLUME_STEP_DB * 2)
 #define VOLUME_RANGE_CODE      (VOLUME_STEP_CODE * VOLUME_STEP_COUNT)
 #define VOLUME_FILE_BASE_CODE  (-VOLUME_FILE_BASE_DB * 2)
 
-#if (VOLUME_STEP_DB * VOLUME_STEP_COUNT) < 10
-#error "Volume range must be at least 10 dB"
+#if VOLUME_STEP_CODE != 4 || VOLUME_STEP_COUNT != 15
+#error "Volume control requires 16 levels spaced by 4 register codes"
 #endif
 
 static bool volume_is_file(volume_target_t target)
@@ -496,23 +496,15 @@ static bool volume_is_file(volume_target_t target)
            target == VOLUME_ALERT || target == VOLUME_ACHTUNG;
 }
 
-/* В EEPROM сохраняем прежние коды. Для ОПЕР заменяем базу при выводе.
- * В обеих политиках код фразы к этому моменту уже включает базу файлов. */
+/* ОПЕР: сохраняем шаг 4 кода на всех 16 уровнях без коррекции по дБ.
+ * Код фразы уже включает базу файла. Заменяем её базой ОПЕР только
+ * при выводе в регистр, формат данных EEPROM остаётся прежним. */
 static uint8_t oper_volume_code(uint8_t code, bool file_playback)
 {
-    const int base_db = file_playback ? VOLUME_OPER_FILE_BASE_DB : VOLUME_OPER_BYPASS_BASE_DB;
-    const int step_code = (int)code - (file_playback ? VOLUME_FILE_BASE_CODE : 0);
-    const int attenuation_db = step_code / 2 - base_db;
-
-    /* TLV320AIC3104, табл. 10-51. Начиная с 44 дБ выбираем ближайший
-     * код по таблице. Например, для 55 дБ код 108 даёт 55,3 дБ, а 110 даёт 58,3. */
-    static const uint8_t codes_44_to_58_db[] = {
-        87, 90, 92, 93, 95, 98, 99, 101, 104, 105, 107, 108, 109, 109, 110
-    };
-    if (attenuation_db >= 44 && attenuation_db <= 58)
-        return codes_44_to_58_db[attenuation_db - 44];
-
-    return (uint8_t)(2 * attenuation_db);
+    const int base_code = -2 * (file_playback ? VOLUME_OPER_FILE_BASE_DB
+                                             : VOLUME_OPER_BYPASS_BASE_DB);
+    const int offset = (int)code - (file_playback ? VOLUME_FILE_BASE_CODE : 0);
+    return (uint8_t)(base_code + offset);
 }
 
 /* Проценты -> целые дБ -> аппаратный код ослабления. */

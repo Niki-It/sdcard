@@ -36,6 +36,7 @@
 #define INITIAL_ACTIVE_MODES        0U
 
 #define SD_MISSING_MODE_TIME_MS     1000U
+#define RECORD_SHORT_TIMEOUT_MS     5000U  // Между короткими нажатиями Ф1 и Ф2
 #define UNLOCK_RECORD_TIMEOUT_MS    15000U
 #define CHANNEL_1                   (1U << 0)
 #define CHANNEL_2                   (1U << 1)
@@ -205,10 +206,12 @@ typedef struct
     uint32_t receive_timeout_started_ms;
     // ANNOUNCE: выбор папок общий, удержания раздельные для двух пультов.
     uint8_t announce_folders;
+    uint32_t announce_blink_started_ms;
     uint8_t announce_next[2]; /* В RAM, только для одиночных папок. */
     uint8_t announce_held[2];
     uint8_t announce_stop_on_release[2];
     uint8_t announce_stop_after_file;
+    uint8_t announce_last_stop; /* Только для индикации последней отключённой папки. */
     announce_sequence_t auto_announce_sequence;
     audio_file_t auto_announce_file;
     bool auto_announce_waiting;
@@ -224,6 +227,10 @@ typedef struct
     /* Кнопки, уже сработавшие при переходе из bypass. До отпускания, по пультам. */
     uint16_t phrase_consumed[2];
     // режим записи
+    struct {
+        uint16_t first; /* Маска первой кнопки, 0 — нет ожидания. */
+        uint32_t started_ms;
+    } record_short[2];
     bool unlock_record;
     uint32_t unlock_record_started_ms;
     int record_button;
@@ -295,6 +302,7 @@ static void process_achtung_button(void);
 static void process_trk_button(void);
 static void update_indication(void);
 static void volume_init(void);
+static void clear_record_unlock(const char *reason);
 static uint16_t transmission_led_for_mode(app_mode_t mode);
 static uint16_t phrase_led_mask(uint8_t number, app_mode_t output);
 
@@ -438,6 +446,10 @@ static bool modes_are_compatible(app_mode_t first, app_mode_t second)
 /* Только действия входа/выхода. Условия допуска находятся в диспетчере. */
 static void activate_mode(app_mode_t mode, source_t source, bool is_holding)
 {
+    app.record_short[0].first = app.record_short[1].first = 0U;
+    if (app.unlock_record && mode != RECORD)
+        clear_record_unlock("mode started");
+
     app.modes[mode] = (mode_params_t){.source = source, .is_holding = is_holding};
     app.active_modes |= MODE_MASK(mode);
     printf("START %s: source=%u holding=%u\r\n", mode_names[mode],
@@ -826,8 +838,10 @@ static uint8_t announce_folder_bit(int button)
 static void set_announce_folders(uint8_t folders, bool resume)
 {
     uint8_t changed = app.announce_folders ^ folders;
+    if (changed) app.announce_blink_started_ms = uptime_ms;
     app.announce_folders = folders;
     app.announce_stop_after_file &= folders;
+    app.announce_last_stop &= app.announce_stop_after_file;
     for (unsigned p = 0U; p < 2U; ++p)
     {
         app.announce_held[p] &= (uint8_t)~changed;
@@ -1100,6 +1114,7 @@ static void end_phrase(void)
 }
 static void enable_record_unlock(void)
 {
+    app.record_short[0].first = app.record_short[1].first = 0U;
     app.unlock_record = true;
     app.unlock_record_started_ms = uptime_ms;
 
@@ -1646,12 +1661,46 @@ static void process_bypass_combo(FlushContext context)
     }
 }
 
+/* Ф1 и Ф2 могут прийти в одном окне или в двух разных. Отпускание
+ * после SHORT не считается новым нажатием. Другие команды отменяют пару. */
+static void process_record_short(FlushContext context)
+{
+    if (!remote_source(context.source) || app.unlock_record || mode_is_active(RECORD)) return;
+    unsigned p = context.source == REMOTE_1 ? 0U : 1U;
+    uint16_t keys = 0U;
+    for (unsigned i = 0U; i < BUTTON_COMBO_COUNT; ++i)
+    {
+        if (!(context.mask & (1U << i)) || context.events[i] == NO_EVENT) continue;
+        if ((i != B_F1 && i != B_F2) || context.events[i] != SHORT_EVENT)
+        {
+            app.record_short[p].first = 0U;
+            return;
+        }
+        keys |= (uint16_t)(1U << i);
+    }
+    if (!keys) return;
+
+    uint32_t now = uptime_ms;
+    uint16_t first = app.record_short[p].first;
+    if (first && interval_expired(now, app.record_short[p].started_ms, RECORD_SHORT_TIMEOUT_MS))
+        first = 0U;
+
+    if ((first | keys) == ((1U << B_F1) | (1U << B_F2)))
+        process_state_event(RECORD_UNLOCK, context.source, NO_BUTTON);
+    else
+    {
+        app.record_short[p].first = keys;
+        app.record_short[p].started_ms = now;
+    }
+}
+
 void flush_combo(FlushContext context)
 {
     filter_phrase_holds(&context);
     if (context.count == 0U) return;
     if (process_held_phrase(context))
     {
+        app.record_short[context.source == REMOTE_1 ? 0U : 1U].first = 0U;
         process_volume_combo(context);
         return;
     }
@@ -1666,9 +1715,7 @@ void flush_combo(FlushContext context)
     if (context.count > 0U)
         process_state_event(RECORD_CHECK_COMBINATION, context.source, record_button);
 
-    if (context.count == 2U && context_has(context, B_F1, LONG_EVENT) &&
-        context_has(context, B_F2, LONG_EVENT))
-        process_state_event(RECORD_UNLOCK, context.source, NO_BUTTON);
+    process_record_short(context);
 
     if (context_has(context, B_ALERT, SHORT_EVENT) || context_has(context, B_ALERT, DOUBLE_SHORT) || context_has(context, B_ALERT, LONG_EVENT))
         process_state_event(ALERT_TOGGLE, context.source, NO_BUTTON);
@@ -1818,7 +1865,10 @@ static void release_announce_key(source_t source, int button)
     if (!stop) return;
 
     if (mode_is_active(ANNOUNCE))
+    {
+        if (!(app.announce_stop_after_file & bit)) app.announce_last_stop = bit;
         app.announce_stop_after_file |= bit;
+    }
     else /* В паузе доигрывать нечего. */
         set_announce_folders(app.announce_folders & ~bit, false);
 }
@@ -1842,12 +1892,7 @@ static void process_state_event(app_event_t event, source_t source, int button)
 
         case RECORD_UNLOCK:
             if (!remote_source(source)) return;
-            if (mode_is_active(RECORD)) return;
-            if (app.unlock_record)
-            {
-                clear_record_unlock("cancelled");
-                break;
-            }
+            if (mode_is_active(RECORD) || app.unlock_record) return;
             enable_record_unlock();
             break;
 
@@ -2131,6 +2176,11 @@ static void process_state_event(app_event_t event, source_t source, int button)
 
 static void process_state_logic(void)
 {
+    for (unsigned p = 0U; p < 2U; ++p)
+        if (app.record_short[p].first &&
+            interval_expired(uptime_ms, app.record_short[p].started_ms, RECORD_SHORT_TIMEOUT_MS))
+            app.record_short[p].first = 0U;
+
     if (mode_is_active(ALERT) && process_siren() == HANDLER_ERROR) end_alert();
     if (mode_is_active(ACHTUNG) && process_siren() == HANDLER_ERROR) end_achtung();
     /* Проверяем уровень TRK и после возврата в AUTO, и после освобождения тракта. */
@@ -2280,12 +2330,12 @@ static const uint16_t indication_period_ms[] =
     [INDICATION_RECEIVE_FORCED_ON] = 500U,
     [INDICATION_RECEIVE_FORCED_OFF] = 150U,
     [INDICATION_AUTO_ANNOUNCE] = 300U,
-    [INDICATION_ANNOUNCE_ENDING] = 150U,
+    [INDICATION_ANNOUNCE_ENDING] = 100U,
     [INDICATION_RECORD_UNLOCK] = 150U,
     [INDICATION_RECORD] = 100U,
     [INDICATION_ALERT] = 300U,
     [INDICATION_ACHTUNG] = 100U,
-    [INDICATION_VOLUME_LIMIT] = 200U
+    [INDICATION_VOLUME_LIMIT] = 100U
 };
 
 static void set_indication(uint8_t *indication, uint16_t mask, indication_t value)
@@ -2324,17 +2374,25 @@ static void set_volume_indication(source_t source, uint8_t *indication)
         set_indication(indication, app.volume_keys[index].pulse_led, INDICATION_ON);
 }
 
-static void update_remote_indication(source_t source, uint8_t *previous)
+/* Одинаковая фаза для обеих папок и обоих пультов. LED не получают
+ * независимых таймеров при подключении второй папки. */
+static indication_t shared_blink(indication_t type, uint32_t now, uint32_t started)
+{
+    uint32_t period = indication_period_ms[type];
+    return ((now - started) / period) & 1U ? INDICATION_OFF : INDICATION_ON;
+}
+
+static void update_remote_indication(source_t source, uint8_t *previous, uint32_t now)
 {
     uint8_t indication[LED_COUNT] = {INDICATION_OFF};
 
-    // Общие настройки действуют на обоих пультах.
-    if (app.announce_folders & ANNOUNCE_F1_MASK)
-        set_indication(indication, LED_F1, (app.announce_stop_after_file & ANNOUNCE_F1_MASK)
-                       ? INDICATION_ANNOUNCE_ENDING : INDICATION_AUTO_ANNOUNCE);
-    if (app.announce_folders & ANNOUNCE_F2_MASK)
-        set_indication(indication, LED_F2, (app.announce_stop_after_file & ANNOUNCE_F2_MASK)
-                       ? INDICATION_ANNOUNCE_ENDING : INDICATION_AUTO_ANNOUNCE);
+    /* Отключённую папку гасим сразу. Быстро мигает только последняя,
+     * когда после текущего файла воспроизведение полностью остановится. */
+    uint8_t remaining = app.announce_folders & (uint8_t)~app.announce_stop_after_file;
+    uint8_t visible = remaining ? remaining : app.announce_last_stop;
+    indication_t blink = remaining ? INDICATION_AUTO_ANNOUNCE : INDICATION_ANNOUNCE_ENDING;
+    if (visible & ANNOUNCE_F1_MASK) set_indication(indication, LED_F1, blink);
+    if (visible & ANNOUNCE_F2_MASK) set_indication(indication, LED_F2, blink);
 
     // Ручные режимы отображаются только у владельца, автоматические — у обоих.
     for (app_mode_t mode = GGS1; mode <= APB2; ++mode)
@@ -2360,7 +2418,7 @@ static void update_remote_indication(source_t source, uint8_t *previous)
 
     // Разрешение записи общее, сама запись имеет владельца.
     if (app.unlock_record)
-        set_indication(indication, LED_F1 | LED_F2, INDICATION_RECORD_UNLOCK);
+        set_indication(indication, LED_F1 | LED_F2 | LED_MICRO, INDICATION_RECORD_UNLOCK);
     if (mode_visible_on(RECORD, source))
     {
         set_indication(indication, app.record_button == B_F1 ? LED_F1 : LED_F2, INDICATION_RECORD);
@@ -2378,6 +2436,11 @@ static void update_remote_indication(source_t source, uint8_t *previous)
     // Не перезапускаем мигание, если требуемая индикация не изменилась.
     for (uint8_t i = 0; i < LED_COUNT; ++i)
     {
+        if (indication[i] == INDICATION_AUTO_ANNOUNCE || indication[i] == INDICATION_ANNOUNCE_ENDING)
+            indication[i] = shared_blink((indication_t)indication[i], now, app.announce_blink_started_ms);
+        else if (indication[i] == INDICATION_RECORD_UNLOCK)
+            indication[i] = shared_blink(INDICATION_RECORD_UNLOCK, now, app.unlock_record_started_ms);
+
         if (indication[i] == previous[i])
             continue;
 
@@ -2397,8 +2460,9 @@ static void update_remote_indication(source_t source, uint8_t *previous)
 static void update_indication(void)
 {
     static uint8_t previous[2][LED_COUNT];
-    update_remote_indication(REMOTE_1, previous[0]);
-    update_remote_indication(REMOTE_2, previous[1]);
+    uint32_t now = uptime_ms;
+    update_remote_indication(REMOTE_1, previous[0], now);
+    update_remote_indication(REMOTE_2, previous[1], now);
 }
 
 /* Обработчик системного таймера: только счётчик, без логики режимов. */

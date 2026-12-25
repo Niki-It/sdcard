@@ -198,6 +198,13 @@ typedef struct
     // кнопки trk и achtung
     bool last_achtung;
     bool last_trk;
+    // Удержания bypass по пультам. Ноль означает отсутствие кнопки.
+    struct {
+        uint16_t down;      /* Последний ответ пульта, до окна комбинаций. */
+        uint16_t first;     /* Первая кнопка, если оба LONG попали в одно окно. */
+        uint16_t blocked;   /* После трёх кнопок ждём их отпускания. */
+        uint16_t waiting;   /* Одиночный запрос на линию другого пульта. */
+    } bypass_keys[2];
     // режим receive
     receive_mode_t receive_mode;
     prm_hold_t prm_hold[2];
@@ -293,6 +300,7 @@ static settings_t settings;
 
 static void process_state_event(app_event_t event, source_t source, int button);
 static void process_state_logic(void);
+static void track_bypass_keys(const ButtonStatus *status);
 static void process_achtung_button(void);
 static void process_trk_button(void);
 static void update_indication(void);
@@ -366,6 +374,7 @@ int main(void)
         LedController_Update(uptime_ms);
 
         ButtonStatus button_status = LedController_GetButtons();
+        track_bypass_keys(&button_status);
         process_button_combinations(&button_status, uptime_ms);
 
         process_state_logic();
@@ -796,8 +805,21 @@ static void start_transmission(app_mode_t mode, source_t source)
     activate_mode(mode, source, true);
 }
 
+#define BYPASS_LINE_1_KEYS ((1U << B_GGS1) | (1U << B_APB))
+#define BYPASS_LINE_2_KEYS ((1U << B_GGS2) | (1U << B_PRD))
+
+static uint16_t bypass_line_keys(app_mode_t mode)
+{
+    return transmission_line_for_mode(mode)->channel_mask == CHANNEL_1
+        ? BYPASS_LINE_1_KEYS : BYPASS_LINE_2_KEYS;
+}
+
 static void end_transmission(app_mode_t mode)
 {
+    /* Фраза и тревога также завершают bypass, но без передачи владения. */
+    for (unsigned i = 0; i < 2U; ++i)
+        app.bypass_keys[i].waiting &= (uint16_t)~bypass_line_keys(mode);
+
     const transmission_line_config_t *line = transmission_line_for_mode(mode);
 
     line->stop_bypass();
@@ -1599,6 +1621,108 @@ static bool process_held_phrase(FlushContext context)
     return false;
 }
 
+/* Сборщик объединяет LONG и задерживает NO_EVENT. Учитываем порядок
+ * нажатий и сразу отменяем ожидание, если второй пульт уже отпустил кнопку. */
+static void track_bypass_keys(const ButtonStatus *status)
+{
+    if (!status->ready || !remote_source(status->source)) return;
+    unsigned p = status->source == REMOTE_1 ? 0U : 1U;
+    uint16_t down = 0U;
+    if (status->S2 == LONG_EVENT) down |= 1U << B_GGS1;
+    if (status->S4 == LONG_EVENT) down |= 1U << B_GGS2;
+    if (status->S6 == LONG_EVENT) down |= 1U << B_APB;
+    if (status->S8 == LONG_EVENT) down |= 1U << B_PRD;
+
+    if (down == app.bypass_keys[p].down) return;
+    app.bypass_keys[p].down = down;
+    app.bypass_keys[p].waiting = 0U;
+    app.bypass_keys[p].blocked &= down;
+    if ((down & (down - 1U)) == 0U)
+        app.bypass_keys[p].first = down;
+    else if (down != BYPASS_LINE_1_KEYS && down != BYPASS_LINE_2_KEYS)
+    {
+        app.bypass_keys[p].first = 0U;
+        /* Несовместимая пара плюс кнопка другой линии. */
+        if ((down & BYPASS_LINE_1_KEYS) == BYPASS_LINE_1_KEYS ||
+            (down & BYPASS_LINE_2_KEYS) == BYPASS_LINE_2_KEYS)
+            app.bypass_keys[p].blocked = down;
+    }
+}
+
+static const struct {
+    uint8_t key;
+    app_mode_t mode;
+    app_event_t hold, release;
+} bypass_buttons[] = {
+    {B_GGS1, GGS1, GGS1_HOLD, GGS1_RELEASE},
+    {B_APB,  APB1, APB1_HOLD, APB1_RELEASE},
+    {B_GGS2, GGS2, GGS2_HOLD, GGS2_RELEASE},
+    {B_PRD,  APB2, APB2_HOLD, APB2_RELEASE}
+};
+
+static void process_bypass_combo(FlushContext context)
+{
+    if (!remote_source(context.source)) return;
+    unsigned p = context.source == REMOTE_1 ? 0U : 1U;
+    unsigned other = 1U - p;
+    const unsigned count = sizeof(bypass_buttons) / sizeof(bypass_buttons[0]);
+    uint16_t held = 0U;
+    for (unsigned i = 0; i < count; ++i)
+        if (context_has(context, bypass_buttons[i].key, LONG_EVENT))
+            held |= (uint16_t)(1U << bypass_buttons[i].key);
+
+    /* Только отпускание владельца разрешает передачу. Сначала выключаем
+     * старый тракт, затем включаем новый через штатный диспетчер. */
+    for (unsigned i = 0; i < count; ++i)
+    {
+        uint8_t key = bypass_buttons[i].key;
+        app_mode_t mode = bypass_buttons[i].mode;
+        if (!context_has(context, key, NO_EVENT)) continue;
+        app.bypass_keys[p].waiting &= (uint16_t)~(1U << key);
+        if (!mode_is_active(mode) || app.modes[mode].source != context.source) continue;
+
+        uint16_t keys = bypass_line_keys(mode);
+        /* LONG из старого пакета уже мог закончиться в окне 75 мс. */
+        uint16_t local = 0U;
+        if (context.count == 2U && app.bypass_keys[p].down == held)
+            local = held & keys & (uint16_t)~app.bypass_keys[p].blocked;
+        uint16_t next = local ? local : (app.bypass_keys[other].waiting & keys);
+        source_t source = local ? context.source : (other == 0U ? REMOTE_1 : REMOTE_2);
+        process_state_event(bypass_buttons[i].release, context.source, NO_BUTTON);
+        for (unsigned j = 0; j < count; ++j)
+            if (next == (1U << bypass_buttons[j].key))
+                process_state_event(bypass_buttons[j].hold, source, NO_BUTTON);
+    }
+
+    /* Две разные линии работают независимо. На одной линии оставляем
+     * первого владельца, даже когда оба нажатия попали в один пакет. */
+    if (context.count == 2U)
+    {
+        if (held == BYPASS_LINE_1_KEYS || held == BYPASS_LINE_2_KEYS)
+        {
+            /* Уже обработанный LONG не возобновляет передачу после тревоги. */
+            held &= app.bypass_keys[p].first & (uint16_t)~app.volume_keys[p].held;
+        }
+        else if (!(held & BYPASS_LINE_1_KEYS) || !(held & BYPASS_LINE_2_KEYS))
+            return;
+    }
+    else if (context.count != 1U) return;
+
+    held &= (uint16_t)~app.bypass_keys[p].blocked;
+    for (unsigned i = 0; i < count; ++i)
+    {
+        uint16_t bit = (uint16_t)(1U << bypass_buttons[i].key);
+        if (!(held & bit)) continue;
+        app_mode_t mode = bypass_buttons[i].mode;
+        process_state_event(bypass_buttons[i].hold, context.source, NO_BUTTON);
+        if (context.count != 1U || app.bypass_keys[p].down != bit) continue;
+        for (app_mode_t active = GGS1; active <= APB2; ++active)
+            if (mode_is_active(active) && app.modes[active].source != context.source &&
+                transmission_line_for_mode(active) == transmission_line_for_mode(mode))
+                app.bypass_keys[p].waiting = bit;
+    }
+}
+
 void flush_combo(FlushContext context)
 {
     filter_phrase_holds(&context);
@@ -1650,61 +1774,7 @@ void flush_combo(FlushContext context)
     if (context_has(context, B_F2, NO_EVENT))
         process_state_event(ANNOUNCE_2_RELEASE, context.source, NO_BUTTON);
 
-    if (context.count == 1U &&
-        context_has(context, B_GGS1, LONG_EVENT))
-        process_state_event(GGS1_HOLD, context.source, NO_BUTTON);
-
-    if (context.count == 1U &&
-        context_has(context, B_GGS2, LONG_EVENT))
-        process_state_event(GGS2_HOLD, context.source, NO_BUTTON);
-
-    if (context.count == 1U &&
-        context_has(context, B_APB, LONG_EVENT))
-        process_state_event(APB1_HOLD, context.source, NO_BUTTON);
-
-    if (context.count == 1U &&
-        context_has(context, B_PRD, LONG_EVENT))
-        process_state_event(APB2_HOLD, context.source, NO_BUTTON);
-
-    if (context.count == 2U && context_has(context, B_GGS1, LONG_EVENT) &&
-        context_has(context, B_GGS2, LONG_EVENT))
-    {
-        process_state_event(GGS1_HOLD, context.source, NO_BUTTON);
-        process_state_event(GGS2_HOLD, context.source, NO_BUTTON);
-    }
-
-    if (context.count == 2U && context_has(context, B_GGS1, LONG_EVENT) &&
-        context_has(context, B_PRD, LONG_EVENT))
-    {
-        process_state_event(GGS1_HOLD, context.source, NO_BUTTON);
-        process_state_event(APB2_HOLD, context.source, NO_BUTTON);
-    }
-
-    if (context.count == 2U && context_has(context, B_APB, LONG_EVENT) &&
-        context_has(context, B_GGS2, LONG_EVENT))
-    {
-        process_state_event(APB1_HOLD, context.source, NO_BUTTON);
-        process_state_event(GGS2_HOLD, context.source, NO_BUTTON);
-    }
-
-    if (context.count == 2U && context_has(context, B_APB, LONG_EVENT) &&
-        context_has(context, B_PRD, LONG_EVENT))
-    {
-        process_state_event(APB1_HOLD, context.source, NO_BUTTON);
-        process_state_event(APB2_HOLD, context.source, NO_BUTTON);
-    }
-
-    if (context_has(context, B_GGS1, NO_EVENT))
-        process_state_event(GGS1_RELEASE, context.source, NO_BUTTON);
-
-    if (context_has(context, B_GGS2, NO_EVENT))
-        process_state_event(GGS2_RELEASE, context.source, NO_BUTTON);
-
-    if (context_has(context, B_APB, NO_EVENT))
-        process_state_event(APB1_RELEASE, context.source, NO_BUTTON);
-
-    if (context_has(context, B_PRD, NO_EVENT))
-        process_state_event(APB2_RELEASE, context.source, NO_BUTTON);
+    process_bypass_combo(context);
 
     if (context.count == 2U &&
         context_has(context, B_F1, SHORT_EVENT) &&

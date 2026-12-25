@@ -1248,10 +1248,8 @@ static volume_target_t volume_target_for_button(source_t source, int button)
     switch (button)
     {
         case NO_BUTTON:
-            /* В AUTO без TRK одиночные +/− не меняют сохранённый уровень. */
-            if (app.receive_mode == RECEIVE_AUTO && !mode_is_active(RECEIVE))
-                return VOLUME_COUNT;
-            return VOLUME_RECEIVE;
+            /* Громкость ПРМ регулируется только при удержании ПРМ. */
+            return VOLUME_COUNT;
         case B_PRM:
             return VOLUME_RECEIVE;
         case B_GGS1: mode = GGS1; target = VOLUME_GGS1; break;

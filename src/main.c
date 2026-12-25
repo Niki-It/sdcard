@@ -17,10 +17,10 @@
  * На ГГС/АПБ поправка распространяется также на ALERT и ACHTUNG.
  * Выбирается только одна поправка. В EEPROM она не записывается. */
 #ifndef VOLUME_ALL_MINUS
-#define VOLUME_ALL_MINUS             0     // ГГС1, ГГС2, АПБ, ПРД и файлы на них
+#define VOLUME_ALL_MINUS             (-20)     // ГГС1, ГГС2, АПБ, ПРД и файлы на них
 #endif
 #ifndef VOLUME_OPER_MINUS
-#define VOLUME_OPER_MINUS            0     // ПРМ и файлы на ОПЕР
+#define VOLUME_OPER_MINUS            (-20)     // ПРМ и файлы на ОПЕР
 #endif
 
 /* 0 — громкость по каналу, 1 — отдельная громкость Ф1/Ф2 */
@@ -73,16 +73,9 @@
 #define ANNOUNCE3_ORDER                 ANNOUNCE_ORDER_ALTERNATE
 #endif
 
-/* Ручной ANNOUNCE: остановка после последнего файла или повтор до отпускания. */
-#define ANNOUNCE_MANUAL_STOP_AT_END      0U
-#define ANNOUNCE_MANUAL_LOOP             1U
-#ifndef ANNOUNCE_MANUAL_END_POLICY
-#define ANNOUNCE_MANUAL_END_POLICY       ANNOUNCE_MANUAL_LOOP
-#endif
-
-#if ANNOUNCE_MANUAL_END_POLICY != ANNOUNCE_MANUAL_STOP_AT_END && ANNOUNCE_MANUAL_END_POLICY != ANNOUNCE_MANUAL_LOOP
-#error "Invalid ANNOUNCE_MANUAL_END_POLICY"
-#endif
+/* Биты папок не зависят от выходных каналов ГГС. */
+#define ANNOUNCE_F1_MASK (1U << 0)
+#define ANNOUNCE_F2_MASK (1U << 1)
 
 #if ANNOUNCE_START_POLICY != ANNOUNCE_START_REJECT_ALL && ANNOUNCE_START_POLICY != ANNOUNCE_START_USE_FREE
 #error "Invalid ANNOUNCE_START_POLICY"
@@ -210,23 +203,20 @@ typedef struct
     prm_hold_t prm_hold[2];
     bool receive_start_failed;
     uint32_t receive_timeout_started_ms;
-    // режим announce
-    bool auto_announce_1;
-    bool auto_announce_2;
+    // ANNOUNCE: выбор папок общий, удержания раздельные для двух пультов.
+    uint8_t announce_folders;
+    uint8_t announce_next[2]; /* В RAM, только для одиночных папок. */
+    uint8_t announce_held[2];
+    uint8_t announce_stop_on_release[2];
+    uint8_t announce_stop_after_file;
     announce_sequence_t auto_announce_sequence;
-    announce_sequence_t manual_announce_sequence;
     audio_file_t auto_announce_file;
-    audio_file_t manual_announce_file;
-    bool auto_announce_file_ready;
     bool auto_announce_waiting;
     uint32_t auto_announce_wait_started_ms;
     uint32_t auto_announce_wait_ms;
-    bool manual_announce_waiting;
-    uint32_t manual_announce_wait_started_ms;
-    uint32_t manual_announce_wait_ms;
     uint8_t announce_channels;
     bool announce_audio_running;
-    int announce_button;
+
     // режим фразы
     uint8_t phrase_number;
     int phrase_output;
@@ -315,7 +305,6 @@ static void app_runtime_init(void)
     app.last_achtung = ACHTUNG_INITIAL_LEVEL;
     app.last_trk = TRK_INITIAL_LEVEL;
     app.receive_mode = RECEIVE_AUTO;
-    app.announce_button = NO_BUTTON;
     app.record_button = NO_BUTTON;
     app.phrase_output = NO_OUTPUT;
     for (unsigned i = 0; i < MODE_COUNT; ++i)
@@ -827,43 +816,40 @@ static void end_transmission(app_mode_t mode)
 
     deactivate_mode(mode);
 }
-static void set_auto_announce_1(bool enabled)
+static uint8_t announce_folder_bit(int button)
 {
-    app.auto_announce_1 = enabled;
-
-    printf("AUTO_ANNOUNCE_1: %u\r\n", (unsigned)enabled);
+    return button == B_F1 ? ANNOUNCE_F1_MASK : ANNOUNCE_F2_MASK;
 }
 
-static void set_auto_announce_2(bool enabled)
+/* При смене набора папок начинаем с первого файла. Только одиночный
+ * запуск по LONG использует позицию последнего успешного старта. */
+static void set_announce_folders(uint8_t folders, bool resume)
 {
-    app.auto_announce_2 = enabled;
-
-    printf("AUTO_ANNOUNCE_2: %u\r\n", (unsigned)enabled);
-}
-static void reset_auto_announce_sequence(void)
-{
-    announce_folder_t folder = ANNOUNCE_FOLDER_BOTH;
-
-    if (app.auto_announce_1 && !app.auto_announce_2) folder = ANNOUNCE_FOLDER_1;
-    if (!app.auto_announce_1 && app.auto_announce_2) folder = ANNOUNCE_FOLDER_2;
-
-    announce_sequence_reset(&app.auto_announce_sequence, folder, ANNOUNCE3_ORDER, true);
-    app.auto_announce_file_ready = false;
+    uint8_t changed = app.announce_folders ^ folders;
+    app.announce_folders = folders;
+    app.announce_stop_after_file &= folders;
+    for (unsigned p = 0U; p < 2U; ++p)
+    {
+        app.announce_held[p] &= (uint8_t)~changed;
+        app.announce_stop_on_release[p] &= (uint8_t)~changed;
+    }
     app.auto_announce_waiting = false;
-    app.auto_announce_wait_started_ms = 0U;
-    app.auto_announce_wait_ms = 0U;
-}
+    if (!folders) return;
 
-static void disable_auto_announce(void)
-{
-    if (app.auto_announce_1) set_auto_announce_1(false);
-    if (app.auto_announce_2) set_auto_announce_2(false);
-    reset_auto_announce_sequence();
+    announce_folder_t folder = ANNOUNCE_FOLDER_BOTH;
+    if (folders == ANNOUNCE_F1_MASK) folder = ANNOUNCE_FOLDER_1;
+    if (folders == ANNOUNCE_F2_MASK) folder = ANNOUNCE_FOLDER_2;
+    announce_sequence_reset(&app.auto_announce_sequence, folder, ANNOUNCE3_ORDER, true);
+    if (resume && folder != ANNOUNCE_FOLDER_BOTH)
+    {
+        unsigned i = folder == ANNOUNCE_FOLDER_1 ? 0U : 1U;
+        if (app.announce_next[i] != 0U)
+            app.auto_announce_sequence.next_number[i] = app.announce_next[i];
+    }
 }
 
 static void start_auto_announce_delay(void)
 {
-    app.auto_announce_file_ready = false;
     app.auto_announce_waiting = true;
     app.auto_announce_wait_started_ms = uptime_ms;
     app.auto_announce_wait_ms = (uint32_t)app.auto_announce_file.delay * 1000U;
@@ -929,36 +915,29 @@ static FRESULT play_announce_file(const audio_file_t *file, uint8_t channels)
     return FR_OK;
 }
 
-static uint16_t announce_led_mask(int button, uint8_t channels)
+static uint16_t announce_led_mask(uint8_t channels)
 {
     uint16_t mask = 0U;
-
-    if (button == B_F1) mask |= LED_F1;
-    if (button == B_F2) mask |= LED_F2;
-
     if (channels & CHANNEL_1) mask |= LED_GGS1;
     if (channels & CHANNEL_2) mask |= LED_GGS2;
-
     return mask;
 }
 
 static void end_announce(void)
 {
-    bool automatic = app.modes[ANNOUNCE].source == OUTSOURCE;
     bool silent = app.modes[ANNOUNCE].started_without_sd;
     if (!silent) stop_announce_audio();
-
     deactivate_mode(ANNOUNCE);
     app.announce_channels = 0U;
-    app.announce_button = NO_BUTTON;
-    app.manual_announce_waiting = false;
     if (!silent) playback_restore_usb();
 
-    if (automatic && (app.auto_announce_1 || app.auto_announce_2))
-    {
-        if (sd_is_available()) start_auto_announce_delay();
-        else disable_auto_announce();
-    }
+    /* Завершение, ошибка и вытеснение одинаково завершают текущий файл. */
+    if (silent || !sd_is_available())
+        set_announce_folders(0U, false);
+    else if (app.announce_stop_after_file)
+        set_announce_folders(app.announce_folders & ~app.announce_stop_after_file, false);
+
+    if (app.announce_folders) start_auto_announce_delay();
 }
 
 static void set_announce_channels(uint8_t channels)
@@ -1278,9 +1257,10 @@ static volume_target_t volume_target_for_button(source_t source, int button)
             }
             else
             {
-                if (button != app.announce_button) return VOLUME_COUNT;
-                mode = ANNOUNCE;
-                target = VOLUME_ANNOUNCE;
+                /* Громкость доступна и в паузе, и до отпускания второго LONG. */
+                unsigned p = source == REMOTE_1 ? 0U : 1U;
+                return (app.announce_held[p] & announce_folder_bit(button))
+                    ? VOLUME_ANNOUNCE : VOLUME_COUNT;
             }
             break;
         default: return VOLUME_COUNT;
@@ -1323,7 +1303,7 @@ static void change_volume(volume_target_t target, bool increase, source_t source
         return;
     }
     app.volume[target] = (uint8_t)next;
-    /* На границах update_remote_indication() включает постоянный свет. */
+    /* На границах update_remote_indication() включает быстрое мигание. */
     unsigned index = source == REMOTE_1 ? 0U : 1U;
     app.volume_keys[index].target = target;
     app.volume_keys[index].pulse_ms = uptime_ms;
@@ -1383,51 +1363,6 @@ static handler_responce_t process_announce(void)
     return audio_playback_is_active() ? HANDLER_PROCESSING : HANDLER_FINISHED;
 }
 
-static handler_responce_t process_manual_announce(void)
-{
-    if (app.manual_announce_waiting)
-    {
-        if (!interval_expired(uptime_ms, app.manual_announce_wait_started_ms, app.manual_announce_wait_ms))
-        {
-            return HANDLER_PROCESSING;
-        }
-
-        app.manual_announce_waiting = false;
-
-        if (!announce_sequence_next(&app.manual_announce_sequence, &app.manual_announce_file))
-        {
-            return HANDLER_FINISHED;
-        }
-
-        if (play_announce_file(&app.manual_announce_file, app.announce_channels) != FR_OK)
-        {
-            if (!sd_is_available()) return HANDLER_ERROR;
-            app.manual_announce_wait_started_ms = uptime_ms;
-            app.manual_announce_wait_ms = (uint32_t)app.manual_announce_file.delay * 1000U;
-            app.manual_announce_waiting = true;
-        }
-
-        return HANDLER_PROCESSING;
-    }
-
-    handler_responce_t result = process_announce();
-
-    if (result != HANDLER_PROCESSING)
-    {
-        if (!sd_is_available()) return HANDLER_ERROR;
-        if (result == HANDLER_FINISHED)
-        {
-            printf("ANNOUNCE FILE FINISHED: %s\r\n", app.manual_announce_file.pathfile);
-        }
-
-        stop_announce_audio();
-        app.manual_announce_wait_started_ms = uptime_ms;
-        app.manual_announce_wait_ms = (uint32_t)app.manual_announce_file.delay * 1000U;
-        app.manual_announce_waiting = true;
-    }
-
-    return HANDLER_PROCESSING;
-}
 static handler_responce_t process_phrase(void)
 {
     if (app.modes[PHRASE].started_without_sd) return process_without_sd(PHRASE);
@@ -1451,10 +1386,7 @@ static handler_responce_t process_auto_announce(void)
 {
     if (app.record_storage_locked) return HANDLER_FINISHED;
 
-    if (mode_is_active(ANNOUNCE) && app.modes[ANNOUNCE].source == OUTSOURCE)
-    {
-        return HANDLER_FINISHED;
-    }
+    if (mode_is_active(ANNOUNCE)) return HANDLER_FINISHED;
 
     if (app.auto_announce_waiting)
     {
@@ -1466,17 +1398,8 @@ static handler_responce_t process_auto_announce(void)
         app.auto_announce_waiting = false;
     }
 
-    if (!app.auto_announce_file_ready)
-    {
-        if (!announce_sequence_next(&app.auto_announce_sequence, &app.auto_announce_file))
-        {
-            return HANDLER_ERROR;
-        }
-
-        app.auto_announce_file_ready = true;
-    }
-
-    return HANDLER_PROCESSING;
+    return announce_sequence_next(&app.auto_announce_sequence, &app.auto_announce_file)
+        ? HANDLER_PROCESSING : HANDLER_ERROR;
 }
 
 /* NO_EVENT возвращает в AUTO только после отдельного удержания ПРМ
@@ -1760,13 +1683,17 @@ void flush_combo(FlushContext context)
         context_has(context, B_F2, DOUBLE_SHORT))
         process_state_event(AUTO_ANNOUNCE_2_TOGGLE, context.source, NO_BUTTON);
 
-    if (context.count == 1U &&
-        context_has(context, B_F1, LONG_EVENT))
-        process_state_event(ANNOUNCE_1_HOLD, context.source, NO_BUTTON);
-
-    if (context.count == 1U &&
-        context_has(context, B_F2, LONG_EVENT))
-        process_state_event(ANNOUNCE_2_HOLD, context.source, NO_BUTTON);
+    /* Сборщик повторяет LONG при добавлении +/−. Учитываем только первый
+     * LONG, даже если он сразу пришёл вместе с кнопкой громкости. */
+    if (remote_source(context.source) && (context.count == 1U ||
+        (context.count == 2U && (context.mask & VOLUME_KEY_MASK) && !app.unlock_record)))
+    {
+        uint16_t held = app.volume_keys[context.source == REMOTE_1 ? 0U : 1U].held;
+        if (context_has(context, B_F1, LONG_EVENT) && !(held & (1U << B_F1)))
+            process_state_event(ANNOUNCE_1_HOLD, context.source, NO_BUTTON);
+        if (context_has(context, B_F2, LONG_EVENT) && !(held & (1U << B_F2)))
+            process_state_event(ANNOUNCE_2_HOLD, context.source, NO_BUTTON);
+    }
 
     if (context_has(context, B_F1, NO_EVENT))
         process_state_event(ANNOUNCE_1_RELEASE, context.source, NO_BUTTON);
@@ -1829,8 +1756,7 @@ void flush_combo(FlushContext context)
     process_volume_combo(context);
 }
 
-/* Общие условия запуска для ручных и автоматических объявлений. */
-static bool try_start_announce(source_t source, int button)
+static bool try_start_announce(void)
 {
     if (mode_is_active(RECORD) || mode_is_active(ANNOUNCE) || mode_is_active(PHRASE) ||
         mode_is_active(ALERT) || mode_is_active(ACHTUNG)) return false;
@@ -1843,37 +1769,58 @@ static bool try_start_announce(source_t source, int button)
 
     bool available = sd_is_available();
     if (available && app.record_storage_locked) return false;
-    if (available && source != OUTSOURCE)
-    {
-        announce_sequence_reset(&app.manual_announce_sequence,
-                                button == B_F1 ? ANNOUNCE_FOLDER_1 : ANNOUNCE_FOLDER_2,
-                                ANNOUNCE_ORDER_SEQUENTIAL,
-                                ANNOUNCE_MANUAL_END_POLICY == ANNOUNCE_MANUAL_LOOP);
-
-        if (!announce_sequence_next(&app.manual_announce_sequence, &app.manual_announce_file))
-        {
-            printf("ANNOUNCE: no files for F%d\r\n", button == B_F1 ? 1 : 2);
-            return false;
-        }
-    }
-
     if (available)
     {
-        const audio_file_t *file = source == OUTSOURCE
-            ? &app.auto_announce_file : &app.manual_announce_file;
         tud_disconnect();
-        if (play_announce_file(file, channels) != FR_OK)
+        if (play_announce_file(&app.auto_announce_file, channels) != FR_OK)
         {
             playback_restore_usb();
             return false;
         }
+        /* В чередовании не читаем и не меняем позиции одиночных папок. */
+        const announce_sequence_t *seq = &app.auto_announce_sequence;
+        if (seq->folder != ANNOUNCE_FOLDER_BOTH)
+        {
+            unsigned i = seq->folder == ANNOUNCE_FOLDER_1 ? 0U : 1U;
+            app.announce_next[i] = seq->next_number[i];
+        }
     }
 
-    app.announce_button = button;
     app.announce_channels = channels;
-    app.manual_announce_waiting = false;
-    activate_file_mode(ANNOUNCE, source, source != OUTSOURCE);
+    activate_file_mode(ANNOUNCE, OUTSOURCE, false);
     return true;
+}
+
+/* Добавление второй папки и двойное нажатие меняют очередь сразу. */
+static void toggle_announce_folder(uint8_t bit, bool resume)
+{
+    bool was_enabled = (app.announce_folders & bit) != 0U;
+    if (mode_is_active(ANNOUNCE))
+    {
+        if (sd_minimum_active(ANNOUNCE)) return;
+        end_announce();
+        if (!sd_is_available()) return;
+    }
+    uint8_t folders = was_enabled ? (app.announce_folders & ~bit)
+                                  : (app.announce_folders | bit);
+    set_announce_folders(folders, resume);
+    if (folders && !sd_is_available() && !try_start_announce())
+        set_announce_folders(0U, false);
+}
+
+static void release_announce_key(source_t source, int button)
+{
+    unsigned p = source == REMOTE_1 ? 0U : 1U;
+    uint8_t bit = announce_folder_bit(button);
+    bool stop = (app.announce_stop_on_release[p] & bit) != 0U;
+    app.announce_held[p] &= (uint8_t)~bit;
+    app.announce_stop_on_release[p] &= (uint8_t)~bit;
+    if (!stop) return;
+
+    if (mode_is_active(ANNOUNCE))
+        app.announce_stop_after_file |= bit;
+    else /* В паузе доигрывать нечего. */
+        set_announce_folders(app.announce_folders & ~bit, false);
 }
 
 /* Входы/выходы разрешает только этот диспетчер.
@@ -1901,7 +1848,6 @@ static void process_state_event(app_event_t event, source_t source, int button)
                 clear_record_unlock("cancelled");
                 break;
             }
-            if (mode_is_active(ANNOUNCE) && app.modes[ANNOUNCE].is_holding) return;
             enable_record_unlock();
             break;
 
@@ -2038,57 +1984,45 @@ static void process_state_event(app_event_t event, source_t source, int button)
 
         case AUTO_ANNOUNCE_1_TOGGLE:
         case AUTO_ANNOUNCE_2_TOGGLE:
-            if (!mode_is_active(ALERT) && !mode_is_active(ACHTUNG))
-            {
-                if (mode_is_active(ANNOUNCE) && app.modes[ANNOUNCE].source == OUTSOURCE)
-                {
-                    if (sd_minimum_active(ANNOUNCE)) return;
-                    end_announce();
-                    if (!sd_is_available()) return;
-                }
-                if (event == AUTO_ANNOUNCE_1_TOGGLE) set_auto_announce_1(!app.auto_announce_1);
-                else set_auto_announce_2(!app.auto_announce_2);
-                reset_auto_announce_sequence();
-                /* Без карты одна попытка занять каналы, без ожидания и повторов. */
-                if (!sd_is_available() && (app.auto_announce_1 || app.auto_announce_2) &&
-                    !try_start_announce(OUTSOURCE, NO_BUTTON))
-                    disable_auto_announce();
-            }
+            if (!remote_source(source) || mode_is_active(ALERT) || mode_is_active(ACHTUNG)) return;
+            toggle_announce_folder(event == AUTO_ANNOUNCE_1_TOGGLE
+                                   ? ANNOUNCE_F1_MASK : ANNOUNCE_F2_MASK, false);
             break;
 
         case AUTO_ANNOUNCE_FINISHED:
             if (source != OUTSOURCE) return;
-            if (mode_is_active(ANNOUNCE) && app.modes[ANNOUNCE].source == OUTSOURCE) end_announce();
-            disable_auto_announce();
-            printf("AUTO_ANNOUNCE: no files, disabled\r\n");
+            if (mode_is_active(ANNOUNCE)) end_announce();
+            set_announce_folders(0U, false);
+            printf("ANNOUNCE: no files, disabled\r\n");
             break;
 
         case ANNOUNCE_START:
+            if (source == OUTSOURCE && app.announce_folders) try_start_announce();
+            break;
+
         case ANNOUNCE_1_HOLD:
         case ANNOUNCE_2_HOLD:
         {
-            button = NO_BUTTON;
-            if (event == ANNOUNCE_START)
+            if (!remote_source(source) || mode_is_active(RECORD) ||
+                mode_is_active(ALERT) || mode_is_active(ACHTUNG)) return;
+            button = event == ANNOUNCE_1_HOLD ? B_F1 : B_F2;
+            if (app.unlock_record)
             {
-                if (source != OUTSOURCE || !(app.auto_announce_1 || app.auto_announce_2)) return;
-            }
-            else
-            {
-                if (!remote_source(source)) return;
-                button = event == ANNOUNCE_1_HOLD ? B_F1 : B_F2;
-            }
-            if (event != ANNOUNCE_START && app.unlock_record)
-            {
-                if (mode_is_active(RECORD)) return;
-                if (mode_is_active(ALERT) || mode_is_active(ACHTUNG) ||
-                    mode_is_active(RECEIVE) || mode_is_active(GGS1) ||
+                if (mode_is_active(RECEIVE) || mode_is_active(GGS1) ||
                     mode_is_active(GGS2) || mode_is_active(APB1) || mode_is_active(APB2)) return;
                 if (mode_is_active(ANNOUNCE)) end_announce();
                 if (mode_is_active(PHRASE)) end_phrase();
                 start_record(source, button);
                 return;
             }
-            try_start_announce(source, button);
+            unsigned p = source == REMOTE_1 ? 0U : 1U;
+            uint8_t bit = announce_folder_bit(button);
+            if (app.announce_held[p] & bit) return;
+            if (app.announce_folders & bit)
+                app.announce_stop_on_release[p] |= bit;
+            else
+                toggle_announce_folder(bit, true);
+            app.announce_held[p] |= app.announce_folders & bit;
             break;
         }
 
@@ -2096,21 +2030,14 @@ static void process_state_event(app_event_t event, source_t source, int button)
         case ANNOUNCE_2_RELEASE:
             if (!remote_source(source)) return;
             button = event == ANNOUNCE_1_RELEASE ? B_F1 : B_F2;
-            if (mode_is_active(RECORD))
-            {
-                if (app.modes[RECORD].source == source && app.record_button == button &&
-                    !sd_minimum_active(RECORD))
-                    end_record(app.record_invalid);
-                return;
-            }
-            if (!mode_is_active(ANNOUNCE)) return;
-            if (app.modes[ANNOUNCE].source == source && app.modes[ANNOUNCE].is_holding &&
-                app.announce_button == button && !sd_minimum_active(ANNOUNCE)) end_announce();
+            release_announce_key(source, button);
+            if (mode_is_active(RECORD) && app.modes[RECORD].source == source &&
+                app.record_button == button && !sd_minimum_active(RECORD))
+                end_record(app.record_invalid);
             break;
 
         case ANNOUNCE_FINISHED:
-            if (source == OUTSOURCE && mode_is_active(ANNOUNCE) &&
-                app.modes[ANNOUNCE].source == OUTSOURCE) end_announce();
+            if (source == OUTSOURCE && mode_is_active(ANNOUNCE)) end_announce();
             break;
 
         case PHRASE_1_PRM:
@@ -2185,6 +2112,12 @@ static void process_state_event(app_event_t event, source_t source, int button)
         {
             volume_target_t target = volume_target_for_button(source, button);
             if (target == VOLUME_COUNT) return;
+            if (target == VOLUME_ANNOUNCE)
+            {
+                /* Нажатие +/− отменяет остановку при отпускании даже на пределе громкости. */
+                unsigned p = source == REMOTE_1 ? 0U : 1U;
+                app.announce_stop_on_release[p] &= (uint8_t)~announce_folder_bit(button);
+            }
             if ((target == VOLUME_PHRASE_1 || target == VOLUME_PHRASE_2) &&
                 !app.record_invalid)
                 invalidate_record();
@@ -2214,7 +2147,7 @@ static void process_state_logic(void)
             /* При потере карты во время работы нет минимальной задержки. */
             if (!sd_minimum_active(ANNOUNCE)) end_announce();
         }
-        else if (app.modes[ANNOUNCE].source == OUTSOURCE)
+        else
         {
             handler_responce_t result = process_announce();
 
@@ -2227,10 +2160,6 @@ static void process_state_logic(void)
 
                 process_state_event(ANNOUNCE_FINISHED, OUTSOURCE, NO_BUTTON);
             }
-        }
-        else if (process_manual_announce() != HANDLER_PROCESSING)
-        {
-            end_announce();
         }
     }
     if (mode_is_active(PHRASE))
@@ -2252,13 +2181,13 @@ static void process_state_logic(void)
     if (app.unlock_record && process_record_unlock() == HANDLER_FINISHED)
         process_state_event(RECORD_UNLOCK_EXPIRED, OUTSOURCE, NO_BUTTON);
 
-    if (app.auto_announce_1 || app.auto_announce_2)
+    if (app.announce_folders)
     {
         if (!sd_is_available())
         {
             /* При потере SD в паузе не начинать новое объявление. */
-            if (!app.modes[ANNOUNCE].started_without_sd || app.modes[ANNOUNCE].source != OUTSOURCE)
-                disable_auto_announce();
+            if (!app.modes[ANNOUNCE].started_without_sd)
+                set_announce_folders(0U, false);
             return;
         }
 
@@ -2271,14 +2200,13 @@ static void process_state_logic(void)
         else if (result == HANDLER_PROCESSING)
         {
             process_state_event(ANNOUNCE_START, OUTSOURCE, NO_BUTTON);
-            app.auto_announce_file_ready = false;
 
             /* При потере SD не планируем следующий файл. */
             if (!sd_is_available())
             {
-                disable_auto_announce();
+                set_announce_folders(0U, false);
             }
-            else if (!mode_is_active(ANNOUNCE) || app.modes[ANNOUNCE].source != OUTSOURCE)
+            else if (!mode_is_active(ANNOUNCE))
             {
                 start_auto_announce_delay();
             }
@@ -2338,10 +2266,12 @@ typedef enum
     INDICATION_RECEIVE_FORCED_ON,
     INDICATION_RECEIVE_FORCED_OFF,
     INDICATION_AUTO_ANNOUNCE,
+    INDICATION_ANNOUNCE_ENDING,
     INDICATION_RECORD_UNLOCK,
     INDICATION_RECORD,
     INDICATION_ALERT,
-    INDICATION_ACHTUNG
+    INDICATION_ACHTUNG,
+    INDICATION_VOLUME_LIMIT
 } indication_t;
 
 static const uint16_t indication_period_ms[] =
@@ -2350,10 +2280,12 @@ static const uint16_t indication_period_ms[] =
     [INDICATION_RECEIVE_FORCED_ON] = 500U,
     [INDICATION_RECEIVE_FORCED_OFF] = 150U,
     [INDICATION_AUTO_ANNOUNCE] = 300U,
+    [INDICATION_ANNOUNCE_ENDING] = 150U,
     [INDICATION_RECORD_UNLOCK] = 150U,
     [INDICATION_RECORD] = 100U,
     [INDICATION_ALERT] = 300U,
-    [INDICATION_ACHTUNG] = 100U
+    [INDICATION_ACHTUNG] = 100U,
+    [INDICATION_VOLUME_LIMIT] = 200U
 };
 
 static void set_indication(uint8_t *indication, uint16_t mask, indication_t value)
@@ -2373,7 +2305,7 @@ static bool mode_visible_on(app_mode_t mode, source_t source)
 
 /* Светодиоды +/− показывают предел выбранного канала. Коды ослабления
  * растут при уменьшении громкости. Пределы считаем по логической шкале. */
-static uint16_t volume_indication(source_t source)
+static void set_volume_indication(source_t source, uint8_t *indication)
 {
     unsigned index = source == REMOTE_1 ? 0U : 1U;
     int button = held_mode_button(app.volume_keys[index].held);
@@ -2382,11 +2314,14 @@ static uint16_t volume_indication(source_t source)
         interval_expired(uptime_ms, app.volume_keys[index].pulse_ms, VOLUME_FEEDBACK_MS))
         app.volume_keys[index].pulse_led = 0U;
 
-    if (target == VOLUME_COUNT) return 0U;
+    if (target == VOLUME_COUNT) return;
     int base = volume_base_code(target);
-    if (app.volume[target] == base) return LED_PLUS;
-    if (app.volume[target] == base + VOLUME_RANGE_CODE) return LED_MINUS;
-    return app.volume_keys[index].pulse_led;
+    if (app.volume[target] == base)
+        set_indication(indication, LED_PLUS, INDICATION_VOLUME_LIMIT);
+    else if (app.volume[target] == base + VOLUME_RANGE_CODE)
+        set_indication(indication, LED_MINUS, INDICATION_VOLUME_LIMIT);
+    else
+        set_indication(indication, app.volume_keys[index].pulse_led, INDICATION_ON);
 }
 
 static void update_remote_indication(source_t source, uint8_t *previous)
@@ -2394,10 +2329,12 @@ static void update_remote_indication(source_t source, uint8_t *previous)
     uint8_t indication[LED_COUNT] = {INDICATION_OFF};
 
     // Общие настройки действуют на обоих пультах.
-    if (app.auto_announce_1)
-        set_indication(indication, LED_F1, INDICATION_AUTO_ANNOUNCE);
-    if (app.auto_announce_2)
-        set_indication(indication, LED_F2, INDICATION_AUTO_ANNOUNCE);
+    if (app.announce_folders & ANNOUNCE_F1_MASK)
+        set_indication(indication, LED_F1, (app.announce_stop_after_file & ANNOUNCE_F1_MASK)
+                       ? INDICATION_ANNOUNCE_ENDING : INDICATION_AUTO_ANNOUNCE);
+    if (app.announce_folders & ANNOUNCE_F2_MASK)
+        set_indication(indication, LED_F2, (app.announce_stop_after_file & ANNOUNCE_F2_MASK)
+                       ? INDICATION_ANNOUNCE_ENDING : INDICATION_AUTO_ANNOUNCE);
 
     // Ручные режимы отображаются только у владельца, автоматические — у обоих.
     for (app_mode_t mode = GGS1; mode <= APB2; ++mode)
@@ -2406,8 +2343,7 @@ static void update_remote_indication(source_t source, uint8_t *previous)
             set_indication(indication, transmission_led_for_mode(mode) | LED_MICRO, INDICATION_ON);
     }
     if (mode_visible_on(ANNOUNCE, source))
-        set_indication(indication, announce_led_mask(app.announce_button,
-                                                    app.announce_channels), INDICATION_ON);
+        set_indication(indication, announce_led_mask(app.announce_channels), INDICATION_ON);
     if (mode_visible_on(PHRASE, source))
         set_indication(indication, phrase_led_mask(app.phrase_number,
                                                   (app_mode_t)app.phrase_output), INDICATION_ON);
@@ -2431,7 +2367,7 @@ static void update_remote_indication(source_t source, uint8_t *previous)
         set_indication(indication, LED_MICRO, INDICATION_ON);
     }
 
-    set_indication(indication, volume_indication(source), INDICATION_ON);
+    set_volume_indication(source, indication);
 
     // Тревога перекрывает всю индикацию на обоих пультах.
     if (mode_is_active(ACHTUNG))

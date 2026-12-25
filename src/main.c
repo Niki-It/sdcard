@@ -17,10 +17,10 @@
  * На ГГС/АПБ поправка распространяется также на ALERT и ACHTUNG.
  * Выбирается только одна поправка. В EEPROM она не записывается. */
 #ifndef VOLUME_ALL_MINUS
-#define VOLUME_ALL_MINUS             (-20)     // ГГС1, ГГС2, АПБ, ПРД и файлы на них
+#define VOLUME_ALL_MINUS             (-0)     // ГГС1, ГГС2, АПБ, ПРД и файлы на них
 #endif
 #ifndef VOLUME_OPER_MINUS
-#define VOLUME_OPER_MINUS            (-20)     // ПРМ и файлы на ОПЕР
+#define VOLUME_OPER_MINUS            (-0)     // ПРМ и файлы на ОПЕР
 #endif
 
 /* 0 — громкость по каналу, 1 — отдельная громкость Ф1/Ф2 */
